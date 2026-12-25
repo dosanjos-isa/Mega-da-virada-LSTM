@@ -440,10 +440,15 @@ def treinar_walkforward_modelo(
                 if modelo_efetivo == "M1-V":
                     pesos_concurso = np.where(is_virada_treino == 1, 1.0, 0.05).astype(np.float64)
                     alpha_fold = 0.05
-                    n_viradas_fold = int(np.sum(is_virada_treino == 1))
-                    total = float(np.sum(pesos_concurso))
+                    # Metadados sobre o bloco de TREINO efetivo (sem cauda de validação interna).
+                    n_total = len(dados_treino)
+                    n_val = max(1, int(n_total * VALIDACAO_FRAÇÃO))
+                    n_tr = n_total - n_val
+                    pesos_tr = pesos_concurso[:n_tr]
+                    n_viradas_fold = int(np.sum(is_virada_treino[:n_tr] == 1))
+                    total = float(np.sum(pesos_tr))
                     part_efetiva_fold = float(n_viradas_fold * 1.0 / total) if total > 0 else 0.0
-                    n_efetivo_fold = float((total ** 2) / np.sum(pesos_concurso ** 2)) if total > 0 else 0.0
+                    n_efetivo_fold = float((total ** 2) / np.sum(pesos_tr ** 2)) if total > 0 else 0.0
                 historico = modelo.treinar_mle(
                     dados=dados_treino,
                     epocas=MAX_EPOCHS,

@@ -202,7 +202,7 @@ def main() -> int:
     # Executar testes de sanidade C6 (E-003)
     if args.testes_sanidade:
         from lstm_virada.sanity_c6 import executar_sanidades_c6
-        out = args.output_dir or "artifacts/sanidade_c6"
+        out = args.output_dir or f"artifacts/sanidade_c6/{args.grupo or "A"}"
         only = [x.strip() for x in args.sanidade_combos.split(",") if x.strip()] if args.sanidade_combos else None
         try:
             resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only, grupo=args.grupo)
@@ -290,7 +290,7 @@ def main() -> int:
 
     # Determinar seeds após importação
     if args.seeds is None:
-        if args.modelo in ("M1", "M2"):
+        if args.modelo in ("M1", "M1-V", "M2"):
             seeds = list(range(SEEDS_MODELO_ESTATICO))
         else:
             seeds = list(range(SEEDS_MODELO_NEURAL))
@@ -380,13 +380,16 @@ def main() -> int:
                     is_v = dados.get("is_virada")
                     mask_fit = mask_treino | mask_val
                     pesos_concurso = np.where(is_v[mask_fit] == 1, 1.0, 0.05).astype(np.float64)
-                    n_vir = int(np.sum(is_v[mask_fit] == 1))
-                    total = float(np.sum(pesos_concurso))
+                    # Metadados sobre bloco de TREINO efetivo (1-2470), não validação (2471-2772).
+                    is_v_treino = is_v[mask_treino]
+                    pesos_treino = np.where(is_v_treino == 1, 1.0, 0.05).astype(np.float64)
+                    n_vir = int(np.sum(is_v_treino == 1))
+                    total = float(np.sum(pesos_treino))
                     meta_extra = {
                         "alpha": 0.05,
                         "n_viradas_treino": n_vir,
                         "participacao_efetiva_viradas": float(n_vir * 1.0 / total) if total > 0 else 0.0,
-                        "n_efetivo": float((total ** 2) / np.sum(pesos_concurso ** 2)),
+                        "n_efetivo": float((total ** 2) / np.sum(pesos_treino ** 2)),
                     }
                 historico = modelo.treinar_mle(
                     dados=dados_fit,
@@ -407,7 +410,8 @@ def main() -> int:
                     "seed": seed,
                     "epoca_escolhida": ep_escolhida,
                     "hash_dataset": dados["hash_dataset"],
-                    "commit": None,
+                    "commit": _commit,
+                    "modelo": args.modelo,
                 }
                 meta.update(meta_extra)
                 filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
@@ -456,7 +460,7 @@ def main() -> int:
                 "seed": seed,
                 "epoca_escolhida": args.epocas,
                 "hash_dataset": dados["hash_dataset"],
-                "commit": None,
+                "commit": _commit,
             }
             meta.update(meta_extra)
             filepath.with_suffix(filepath.suffix + ".meta.json").write_text(

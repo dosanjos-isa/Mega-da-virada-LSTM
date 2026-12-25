@@ -441,7 +441,9 @@ def executar_sanidades_c6(
         _log(f"Falha detectada {falhas}. Iniciando follow-up sintético uniforme (20 históricos).", log_path)
         sint_dir = out_dir / "followup_sintetico"
         sint_dir.mkdir(parents=True, exist_ok=True)
-        falhas_sint = []
+        followup_erros: list[dict[str, Any]] = []
+        followup_vitorias: dict[str, int] = {nome: 0 for nome in falhas}
+        followup_total: dict[str, int] = {nome: 0 for nome in falhas}
         for i in range(20):
             rng = np.random.default_rng(10000 + i)
             df_s = df.copy()
@@ -453,21 +455,28 @@ def executar_sanidades_c6(
             # rodar combos falhos apenas, 1 histórico = 1 "repetição" equivalente por combo
             for combo in [c for c in COMBOS if c["nome"] in falhas]:
                 combo_nome = combo["nome"] + f"__sint_{i:02d}"
-                # reuse runner on synthetic by saving as single-rep style; simpler: run inline
                 try:
                     rec = _run_one(df_s, combo, i, 1000 + i, i, log_path)
                     rec["synthetic"] = True
                     rec["synthetic_index"] = i
-                    p = sint_dir / f"{combo['nome']}_sint_{i:02d}.json"
-                    p.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    pth = sint_dir / f"{combo['nome']}_sint_{i:02d}.json"
+                    pth.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    followup_total[combo["nome"]] += 1
                     if rec.get("vence"):
-                        falhas_sint.append({"combo": combo["nome"], "synthetic_index": i})
+                        followup_vitorias[combo["nome"]] += 1
                 except Exception as e:
-                    _log(f"Follow-up sintético erro combo={combo['nome']} i={i}: {e}", log_path)
-                    falhas_sint.append({"combo": combo["nome"], "synthetic_index": i, "erro": str(e)})
+                    _log(f"Follow-up sintético ERRO OPERACIONAL combo={combo['nome']} i={i}: {e}", log_path)
+                    followup_erros.append({"combo": combo["nome"], "synthetic_index": i, "erro": str(e)})
+        resultados["followup_sintetico_vitorias"] = followup_vitorias
+        resultados["followup_sintetico_total"] = followup_total
+        resultados["followup_sintetico_erros"] = followup_erros
+        # Critério igual ao principal: >=5 vitórias em 20 => falha/vazamento (auditoria G1).
+        falhas_sint = [nome for nome, v in followup_vitorias.items() if v >= 5]
         resultados["followup_sintetico_falhas"] = falhas_sint
-        # Se também falhou no sintético => erro_vazamento (exit 2). Se passou => atenção (exit 1).
-        if falhas_sint:
+        if followup_erros:
+            resultados["status"] = "erro_operacional"
+            resultados["exit_code"] = 3
+        elif falhas_sint:
             resultados["status"] = "erro_vazamento"
             resultados["exit_code"] = 2
         else:

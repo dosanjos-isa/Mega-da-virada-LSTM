@@ -394,24 +394,27 @@ class PlackettLuce:
                     f"val_loss={val_loss:.6f}"
                 )
 
-            # Early stopping
-            if val_loss < melhor_val_loss:
-                melhor_val_loss = val_loss
-                melhor_pesos = theta.numpy().copy()
-                historico["melhor_epoca"] = epoca
-                contagem_paciencia = 0
+            # Early stopping (somente quando há validação; sem val => última época / D5)
+            if n_val > 0:
+                if val_loss < melhor_val_loss:
+                    melhor_val_loss = val_loss
+                    melhor_pesos = theta.numpy().copy()
+                    historico["melhor_epoca"] = epoca
+                    contagem_paciencia = 0
+                else:
+                    contagem_paciencia += 1
+                    if contagem_paciencia >= paciencia:
+                        if verbose >= 1:
+                            print(
+                                f"  Early stopping na epoca {epoca} "
+                                f"(paciencia {paciencia} esgotada)."
+                            )
+                        break
             else:
-                contagem_paciencia += 1
-                if contagem_paciencia >= paciencia:
-                    if verbose >= 1:
-                        print(
-                            f"  Early stopping na epoca {epoca} "
-                            f"(paciencia {paciencia} esgotada)."
-                        )
-                    break
+                historico["melhor_epoca"] = epoca
 
-        # Restaurar melhores pesos
-        if melhor_pesos is not None:
+        # Restaurar melhores pesos (apenas quando houve validação)
+        if n_val > 0 and melhor_pesos is not None:
             theta.assign(melhor_pesos)
 
         # Converter theta final para pesos w e ajustar o modelo

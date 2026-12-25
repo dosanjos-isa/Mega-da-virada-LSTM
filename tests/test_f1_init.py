@@ -48,6 +48,15 @@ def test_m2_init_nao_usa_validacao() -> None:
     np.testing.assert_allclose(w1, w2, rtol=0, atol=1e-12)
 
 
+def test_m1_sem_validacao_usa_ultima_epoca() -> None:
+    # Auditoria G1 / D5: sem validação, usar pesos da ÚLTIMA época (não menor loss de treino).
+    dados = _dados(120, seed=7)
+    m = PlackettLuce()
+    hist = m.treinar_mle(dados=dados, epocas=5, paciencia=10, fracao_validacao=0.0, seed=42, verbose=0)
+    assert hist["melhor_epoca"] == 4
+    assert len(hist["loss"]) == 5
+
+
 def test_m1v_alpha005_mesma_proporcao_que_repetir_virada_20x() -> None:
     # F2: alpha=0.05 => mesmas proporções iniciais que repetir cada Virada 20 vezes.
     dados = _dados(30, seed=7)

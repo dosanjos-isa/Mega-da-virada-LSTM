@@ -245,16 +245,37 @@ def test_m1v_followup_sintetico_usa_pesos_m1v(monkeypatch, tmp_path: Path) -> No
     assert 1.0 in uniq and 0.05 in uniq
 
 
-def test_exit_3_erro_operacional_cli(monkeypatch, tmp_path: Path) -> None:
-    # exit 3 é mapeado no CLI quando executar_sanidades_c6 levanta exceção.
+def test_followup_excecao_e_erro_operacional(monkeypatch, tmp_path: Path) -> None:
+    # Auditoria G1: exceção no follow-up => erro operacional (exit 3), não vazamento.
     import lstm_virada.sanity_c6 as s6
+    calls = {"n": 0}
+
+    def fake_run_one(df, combo, rep, sp, sm, log_path):
+        calls["n"] += 1
+        if calls["n"] <= 5:
+            return _fake_rep(rep, vence=True)  # falha real
+        raise RuntimeError("falha sintética")
+
+    _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "erro_operacional"
+    assert res["exit_code"] == 3
+    assert len(res["followup_sintetico_erros"]) > 0
+
+
+def test_exit_3_erro_operacional_cli(monkeypatch, tmp_path: Path) -> None:
+    # Auditoria G1: chamar main() real; exceção operacional => exit 3.
+    import sys
+    import lstm_virada.sanity_c6 as s6
+
     def boom(*a, **k):
-        raise RuntimeError("boom")
+        raise RuntimeError("boom operacional")
+
     monkeypatch.setattr(s6, "executar_sanidades_c6", boom)
-    # simula o ramo do CLI (scripts/run_treino.py)
-    try:
-        resultado = s6.executar_sanidades_c6(output_dir=str(tmp_path / "out"), max_reps=1, only_combos=None, grupo="A")
-        code = int(resultado.get("exit_code", 2))
-    except Exception:
-        code = 3
+    monkeypatch.setattr(sys, "argv", [
+        "run_treino.py", "--testes-sanidade", "--grupo", "A",
+        "--output-dir", str(tmp_path / "out"),
+    ])
+    from scripts.run_treino import main
+    code = main()
     assert code == 3
