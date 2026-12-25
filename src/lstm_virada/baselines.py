@@ -101,7 +101,8 @@ class B0Uniforme:
         dezenas_teste: np.ndarray,
     ) -> BaselineResult:
         """Avalia B0 no conjunto de teste."""
-        nll = self.log_score_conjunto(dezenas_teste)
+        # NLL = -log p(S_t); o sinal deve seguir a mesma convenção de B2a/B2b.
+        nll = -self.log_score_conjunto(dezenas_teste)
         # B0 não tem conjunto predito fixo; acertos são avaliados via amostragem
         # ou deixados para portfólio. Aqui retornamos acertos = 0 (não aplicável).
         acertos = np.zeros(len(dezenas_teste), dtype=np.int32)

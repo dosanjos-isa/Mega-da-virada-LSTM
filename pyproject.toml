@@ -102,6 +102,24 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-v --tb=short"
+# Coleta apenas funções nomeadas com o padrão test_* (com underscore).
+# Isso evita que funções auxiliares do código-fonte cujos nomes começam com
+# "test" (ex.: teste_permutacao_nll em src/lstm_virada/stats.py) sejam
+# coletadas como testes pelo pytest — elas são importadas pelos testes reais
+# (test_teste_permutacao_nll) e exigem argumentos, não fixtures.
+python_functions = ["test_*"]
+
+# Marcadores de organização da suíte (arquitetura CPU+GPU):
+#   slow        - testes demorados (treino walk-forward com múltiplas sementes)
+#   gpu         - testes que exigem CUDA/GPU NVIDIA (executar no WSL2)
+#   integration - testes de integração ponta a ponta
+#   unit        - testes unitários
+markers = [
+    "slow: testes demorados (treino walk-forward, múltiplas sementes/epocas)",
+    "gpu: testes que dependem de CUDA/GPU NVIDIA (executar no WSL2)",
+    "integration: testes de integração ponta a ponta",
+    "unit: testes unitários",
+]
 
 # ---------------------------------------------------------------------------
 # coverage — cobertura mínima de 85% em dados e métricas (RC-002)

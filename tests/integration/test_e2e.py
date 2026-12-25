@@ -105,6 +105,7 @@ def _validar_jogo(jogo: list[int], N: int = 60, k: int = 6) -> None:
 # ==============================================================================
 # Teste end-to-end
 # ==============================================================================
+@pytest.mark.integration
 @pytest.mark.skipif(not TF_DISPONIVEL, reason="TensorFlow não instalado")
 def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     """Executa o pipeline completo: treino → salvamento → carregamento → geração."""
@@ -172,6 +173,7 @@ def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     print("E2E: pipeline completo executado com sucesso!")
 
 
+@pytest.mark.integration
 def test_e2e_geracao_uniforme_sem_tf(tmp_path: Path) -> None:
     """Teste de geração uniforme que não requer TensorFlow."""
     from lstm_virada.generation import Generator

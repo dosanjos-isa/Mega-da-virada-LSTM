@@ -31,6 +31,15 @@ VIRADA_ANOS: Final[tuple[int, ...]] = tuple(range(2009, 2026))
 # Walk-forward secundário: edições 2015 a 2025 (11 folds).
 WALK_FORWARD_VIRADA_ANOS: Final[tuple[int, ...]] = tuple(range(2015, 2026))
 
+# Teste A (primário, spec §14.2 e pré-registro §4.2): 300 concursos regulares
+# mais recentes do snapshot, sem Viradas. Os valores de referência abaixo são
+# os do snapshot pré-registrado; `verificar_referencia_preregistrada` recusa
+# qualquer outro recorte em vez de redefinir o teste silenciosamente.
+TESTE_A_N_TESTE: Final[int] = 300
+TESTE_A_REF_INICIO: Final[int] = 2773
+TESTE_A_REF_FIM: Final[int] = 3074
+TESTE_A_REF_VAL_INICIO: Final[int] = 2471
+
 
 class SplitError(ValueError):
     """Exceção levantada quando o splitter de dados encontra dados inválidos
@@ -244,9 +253,167 @@ class WalkForwardSplitter:
 
 
 @dataclass(frozen=True)
+class TesteASplit:
+    """Divisão pré-registrada do Teste A (treino / validação / teste).
+
+    Índices são posicionais (0-based) no DataFrame ordenado por `concurso`.
+    """
+
+    # O nome começa com "Teste"; impede que o pytest tente coletar a classe.
+    __test__ = False
+
+    train_indices: np.ndarray
+    val_indices: np.ndarray
+    test_indices: np.ndarray
+    train_concursos: np.ndarray
+    val_concursos: np.ndarray
+    test_concursos: np.ndarray
+    as_of_concurso: int  # primeiro concurso do conjunto de teste
+
+
+class TesteASplitter:
+    """Splitter do Teste A: 300 concursos regulares mais recentes.
+
+    Definição normativa (spec §14.2 e pré-registro §4.2):
+
+    - **Teste:** os ``n_teste`` concursos regulares (``is_virada = 0``) mais
+      recentes do snapshot. Viradas são excluídas, não deslocadas.
+    - **Treino:** todos os concursos estritamente anteriores ao primeiro
+      concurso do teste.
+    - **Validação:** os ``n_teste`` concursos regulares imediatamente
+      anteriores ao teste (seleção de hiperparâmetros).
+
+    O conjunto é definido apenas por recência: nenhum resultado influencia o
+    recorte. Viradas nunca entram no teste nem na validação.
+    """
+
+    # O nome começa com "Teste"; impede que o pytest tente coletar a classe.
+    __test__ = False
+
+    def __init__(self, df: pd.DataFrame, n_teste: int = TESTE_A_N_TESTE) -> None:
+        if not isinstance(n_teste, (int, np.integer)) or n_teste < 1:
+            raise SplitError(f"n_teste deve ser inteiro >= 1, recebido: {n_teste!r}.")
+        if "concurso" not in df.columns:
+            raise SplitError("DataFrame sem coluna 'concurso'.")
+        if "is_virada" not in df.columns:
+            raise SplitError(
+                "DataFrame sem coluna 'is_virada': não é possível garantir que "
+                "apenas concursos regulares entrem no Teste A."
+            )
+        self._df = df.sort_values("concurso").reset_index(drop=True)
+        self._concursos = self._df["concurso"].to_numpy(dtype=np.int64)
+        self._is_virada = self._df["is_virada"].to_numpy(dtype=np.int32)
+        self._n_teste = int(n_teste)
+
+    def split(self) -> TesteASplit:
+        """Gera a divisão do Teste A, validando as regras de exclusão.
+
+        Raises:
+            SplitError: Se houver concursos regulares insuficientes, Viradas
+                no teste/validação, ou sobreposição entre treino e validação.
+        """
+        regulares_idx = np.nonzero(self._is_virada == 0)[0]
+        if regulares_idx.size < 2 * self._n_teste:
+            raise SplitError(
+                f"Concursos regulares insuficientes para o Teste A: "
+                f"{regulares_idx.size} disponíveis, {2 * self._n_teste} "
+                "necessários (teste + validação)."
+            )
+
+        test_idx = regulares_idx[-self._n_teste :]
+        val_idx = regulares_idx[-2 * self._n_teste : -self._n_teste]
+
+        as_of = int(self._concursos[test_idx[0]])
+        train_idx = np.nonzero(self._concursos < as_of)[0]
+
+        if train_idx.size == 0:
+            raise SplitError(
+                f"Treino vazio: nenhum concurso anterior a {as_of}."
+            )
+
+        test_concursos = self._concursos[test_idx]
+        val_concursos = self._concursos[val_idx]
+
+        # Invariantes normativos (falham alto em vez de degradar o teste).
+        if np.any(self._is_virada[test_idx] != 0):
+            raise SplitError("Virada encontrada no conjunto de teste do Teste A.")
+        if np.any(self._is_virada[val_idx] != 0):
+            raise SplitError("Virada encontrada na validação do Teste A.")
+        if int(train_idx.max()) >= as_of:
+            raise SplitError(
+                f"Vazamento temporal: treino contém concurso >= {as_of}."
+            )
+        if int(val_concursos.max()) >= as_of:
+            raise SplitError(
+                f"Vazamento temporal: validação contém concurso >= {as_of}."
+            )
+        if int(val_concursos.max()) >= int(test_concursos.min()):
+            raise SplitError("Sobreposição entre validação e teste do Teste A.")
+        if not np.all(np.diff(test_concursos) > 0):
+            raise SplitError("Conjunto de teste do Teste A não está em ordem estrita.")
+        if not np.all(np.diff(val_concursos) > 0):
+            raise SplitError("Validação do Teste A não está em ordem estrita.")
+        if val_concursos.size != self._n_teste:
+            raise SplitError(
+                f"Validação deveria ter {self._n_teste} concursos; "
+                f"tem {val_concursos.size}."
+            )
+
+        return TesteASplit(
+            train_indices=train_idx,
+            val_indices=val_idx,
+            test_indices=test_idx,
+            train_concursos=self._concursos[train_idx],
+            val_concursos=val_concursos,
+            test_concursos=test_concursos,
+            as_of_concurso=as_of,
+        )
+
+
+def verificar_referencia_preregistrada(
+    split: TesteASplit,
+    inicio: int = TESTE_A_REF_INICIO,
+    fim: int = TESTE_A_REF_FIM,
+    val_inicio: int = TESTE_A_REF_VAL_INICIO,
+    n_teste: int = TESTE_A_N_TESTE,
+) -> None:
+    """Confere se o split coincide com o recorte pré-registrado do snapshot.
+
+    O Teste A é confirmatório: se o snapshot mudou, o recorte muda e o teste
+    deixa de ser o mesmo. Esta função falha alto em vez de redefinir o teste
+    silenciosamente.
+
+    Raises:
+        SplitError: Se o split divergir do recorte pré-registrado.
+    """
+    obtido_inicio = int(split.test_concursos[0])
+    obtido_fim = int(split.test_concursos[-1])
+    obtido_val_inicio = int(split.val_concursos[0])
+    problemas: list[str] = []
+
+    if split.test_concursos.size != n_teste:
+        problemas.append(
+            f"n_teste={split.test_concursos.size} (esperado {n_teste})"
+        )
+    if obtido_inicio != inicio:
+        problemas.append(f"início do teste={obtido_inicio} (esperado {inicio})")
+    if obtido_fim != fim:
+        problemas.append(f"fim do teste={obtido_fim} (esperado {fim})")
+    if obtido_val_inicio != val_inicio:
+        problemas.append(
+            f"início da validação={obtido_val_inicio} (esperado {val_inicio})"
+        )
+
+    if problemas:
+        raise SplitError(
+            "Split do Teste A diverge do recorte pré-registrado (snapshot "
+            "diferente ou dados alterados): " + "; ".join(problemas) + "."
+        )
+
+
+@dataclass(frozen=True)
 class InferenceWindow:
     """Janela de inferência extraída para predição prospectiva."""
-
     x_seq: np.ndarray  # shape (1, W, 61)
     x_static: np.ndarray  # shape (1, 1)
     last_concurso: int

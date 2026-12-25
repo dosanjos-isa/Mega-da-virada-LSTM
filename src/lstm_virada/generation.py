@@ -1,9 +1,29 @@
 """Módulo de geração de jogos da Mega da Virada.
 
-Implementa a geração de conjuntos de 6 dezenas usando modelos probabilísticos
-ou baselines, com filtro de diversidade e metadados imutáveis.
+Implementa a geração de conjuntos de 6 dezenas usando os modelos
+probabilísticos (M0-M5) ou os baselines (B0-B3), com filtro de diversidade
+e metadados imutáveis.
 
-Cobre: Geração de jogos, amostragem exata, diversidade de portfólio, metadados imutáveis.
+Contratos de amostragem (spec §21):
+
+- M0/B0: uniforme sem reposição.
+- M1/B2b e M2: amostragem Plackett-Luce sequencial (exata para PL) e
+  amostragem recursiva exata de Fisher, respectivamente.
+- M3 (= M5-SET por emenda E-001)/M5-CCE e B2a: amostragem *backward* exata
+  pelo DP sobre a matriz de marginais posicionais ``P`` (k x N).
+- M4: amostragem sequencial Plackett-Luce condicionada no prefixo, que é
+  exata para a pseudo-likelihood sequencial do modelo; **não** usa o DP
+  posicional (que amostraria outra distribuição).
+- B1/B3: modelos pontuais - produzem um único conjunto; ``K > 1`` retorna
+  parcial com ``saturated = True``.
+
+A temperatura ``T`` é aplicada de forma matematicamente definida:
+
+- família de pesos (M1, M2, M4, B2b): ``w_i ** (1 / T)``;
+- família posicional (M3/M5, B2a): ``P_j(c) ** (1 / T)`` renormalizado.
+
+Modelos sem interpretação compatível com temperatura (M0, B0, B1, B3)
+rejeitam ``T != 1`` explicitamente.
 """
 
 from __future__ import annotations
@@ -17,9 +37,17 @@ from typing import Any, Final
 
 import numpy as np
 
+from lstm_virada.baselines import (
+    B1MaisFrequentes,
+    B2aProdutoPosicional,
+    B2bPLFrequenciaEmpirica,
+    B3ConcursoAnterior,
+)
 from lstm_virada.models import (
+    MODELOS_DISPONIVEIS,
     LSTMSeisCabecas,
     SeqPLModel,
+    resolver_modelo,
 )
 
 NUM_CLASSES: Final[int] = 60
@@ -27,6 +55,38 @@ NUM_DEZENAS_JOGO: Final[int] = 6
 DEFAULT_K: Final[int] = 10
 DEFAULT_MAX_SHARED: Final[int] = 4
 DEFAULT_MAX_ATTEMPTS_FACTOR: Final[int] = 100
+
+#: Nomes aceitos pela geração. Coincide com `MODELOS_DISPONIVEIS` mais os
+#: baselines que possuem rotina de amostragem definida.
+MODELOS_GERACAO: Final[tuple[str, ...]] = (
+    "M0",
+    "M1",
+    "M1-V",
+    "M2",
+    "M3",
+    "M4",
+    "M5-SET",
+    "M5-CCE",
+    "B0",
+    "B1",
+    "B2a",
+    "B2b",
+    "B3",
+)
+
+_MODELOS_UNIFORMES: Final[frozenset[str]] = frozenset({"M0", "B0"})
+_MODELOS_PONTUAIS: Final[frozenset[str]] = frozenset({"B1", "B3"})
+_MODELOS_PL: Final[frozenset[str]] = frozenset({"M1", "M1-V", "B2b"})
+_MODELOS_FISHER: Final[frozenset[str]] = frozenset({"M2"})
+_MODELOS_NEURAIS_POSICIONAIS: Final[frozenset[str]] = frozenset(
+    {"M5-SET", "M5-CCE"}
+)
+_MODELOS_SEM_TEMPERATURA: Final[frozenset[str]] = _MODELOS_UNIFORMES | (
+    _MODELOS_PONTUAIS
+)
+
+#: Mapa case-insensitive para o nome canônico ("B2A" -> "B2a").
+_CANONICO: Final[dict[str, str]] = {m.upper(): m for m in MODELOS_GERACAO}
 
 
 class GenerationError(ValueError):
@@ -63,12 +123,64 @@ class GenerationResult:
     metadata: GenerationMetadata
 
 
+def _normalizar_janela(
+    janela: Any,
+) -> tuple[np.ndarray | None, np.ndarray | None, int | None]:
+    """Normaliza a janela de inferência para ``(x_seq, x_static, alvo)``.
+
+    Aceita o dicionário produzido por ``extract_latest_inference_window``
+    (chaves ``x_seq``/``x_static``/``expected_target_concurso``), uma tupla
+    ``(x_seq, x_static)`` ou diretamente ``x_seq``. ``x_seq`` deve ter shape
+    ``(1, W, 61)`` ou ``(W, 61)``; ``x_static`` deve ter shape ``(1, 1)``.
+    """
+    if janela is None:
+        return None, None, None
+
+    alvo: int | None = None
+    if isinstance(janela, dict):
+        x_seq = janela.get("x_seq")
+        x_static = janela.get("x_static")
+        alvo_bruto = janela.get("expected_target_concurso")
+        if alvo_bruto is not None:
+            alvo = int(alvo_bruto)
+    elif isinstance(janela, (tuple, list)) and len(janela) == 2:
+        x_seq, x_static = janela
+    else:
+        x_seq, x_static = janela, None
+
+    if x_seq is None:
+        raise GenerationError(
+            "Janela de inferência fornecida não contém 'x_seq'."
+        )
+
+    x_seq = np.asarray(x_seq, dtype=np.float32)
+    if x_seq.ndim == 2:
+        x_seq = x_seq[np.newaxis, :, :]
+    if x_seq.ndim != 3 or x_seq.shape[0] != 1:
+        raise GenerationError(
+            "x_seq deve ter shape (1, W, 61) ou (W, 61); recebido "
+            f"{tuple(x_seq.shape)}."
+        )
+
+    if x_static is not None:
+        x_static = np.asarray(x_static, dtype=np.float32)
+        if x_static.ndim == 1:
+            x_static = x_static[np.newaxis, :]
+        if x_static.ndim != 2 or x_static.shape[0] != 1:
+            raise GenerationError(
+                "x_static deve ter shape (1, 1) ou (1,); recebido "
+                f"{tuple(x_static.shape)}."
+            )
+
+    return x_seq, x_static, alvo
+
+
 class Generator:
     """Gerador de jogos da Mega da Virada.
 
-    Suporta amostragem exata de M0 (uniforme), M1 (Plackett-Luce),
-    M2 (Fisher) e M3 (Produto Posicional). Para M4/M5, usa os pesos
-    produzidos pela rede neural condicionada na janela de inferencia.
+    Suporta M0-M5 (com M3 resolvido para M5-SET, emenda E-001) e os
+    baselines B0-B3. Modelos neurais (M3/M4/M5) exigem ``model`` e
+    ``janela_inferencia``.
     """
 
     def __init__(
@@ -77,17 +189,192 @@ class Generator:
         model=None,
         seed: int = 42,
         temperature: float = 1.0,
-        janela_inferencia: np.ndarray | None = None,
+        janela_inferencia: Any = None,
+        concurso_alvo: int | None = None,
     ):
-        self.model_name = model_name.upper()
+        nome = _CANONICO.get(str(model_name).upper())
+        if nome is None:
+            raise GenerationError(
+                f"Modelo não suportado para geração: {model_name!r}. "
+                f"Esperado um de {MODELOS_GERACAO}."
+            )
+
+        if not np.isfinite(temperature) or temperature <= 0.0:
+            raise GenerationError(
+                f"temperatura deve ser finita e > 0; recebido {temperature!r}."
+            )
+        if temperature != 1.0 and nome in _MODELOS_SEM_TEMPERATURA:
+            raise GenerationError(
+                f"Temperatura não é definida para {nome} (distribuição sem "
+                "parâmetro compatível). Use T=1.0."
+            )
+
+        self.model_name = nome
+        # M3 é alias explícito de M5-SET (E-001); o rótulo original é mantido.
+        self.modelo_efetivo = (
+            resolver_modelo(nome)
+            if nome in MODELOS_DISPONIVEIS
+            else nome
+        )
         self.model = model
         self.seed = seed
-        self.temperature = temperature
+        self.temperature = float(temperature)
         self.rng = np.random.default_rng(seed)
-        self.janela_inferencia = janela_inferencia
-        # Cache de distribuicoes por posicao para modelos neurais (M4/M5)
-        self._distribuicoes_posicao: list[dict[int, float]] | None = None
+        self._x_seq, self._x_static, alvo_janela = _normalizar_janela(
+            janela_inferencia
+        )
+        self.concurso_alvo = (
+            concurso_alvo if concurso_alvo is not None else alvo_janela
+        )
+        self._P_neural: np.ndarray | None = None
+        self._validar_modelo()
 
+    # ------------------------------------------------------------------
+    # Validação do modelo fornecido
+    # ------------------------------------------------------------------
+    def _validar_modelo(self) -> None:
+        efetivo = self.modelo_efetivo
+
+        if efetivo in _MODELOS_UNIFORMES:
+            return
+
+        if self.model is None:
+            raise GenerationError(
+                f"O modelo {self.model_name} exige um objeto `model` "
+                "carregado de um artefato treinado."
+            )
+
+        if efetivo in _MODELOS_PONTUAIS:
+            if efetivo == "B1" and not isinstance(self.model, B1MaisFrequentes):
+                raise GenerationError(
+                    "B1 exige B1MaisFrequentes ajustado."
+                )
+            if efetivo == "B3" and not isinstance(self.model, B3ConcursoAnterior):
+                raise GenerationError(
+                    "B3 exige B3ConcursoAnterior ajustado."
+                )
+            if efetivo == "B1" and self.model._conjunto is None:
+                raise GenerationError("B1 não foi ajustado. Chame ajustar().")
+            if efetivo == "B3":
+                if not self.model._concurso_para_dezenas:
+                    raise GenerationError("B3 não foi ajustado.")
+                if self.concurso_alvo is None:
+                    raise GenerationError(
+                        "B3 requer o número do concurso alvo "
+                        "(concurso_alvo ou expected_target_concurso da janela)."
+                    )
+            return
+
+        if efetivo == "B2a":
+            if not isinstance(self.model, B2aProdutoPosicional):
+                raise GenerationError("B2a exige B2aProdutoPosicional.")
+            if self.model._P_j is None:
+                raise GenerationError("B2a não foi ajustado. Chame ajustar().")
+            return
+
+        if efetivo in _MODELOS_PL or efetivo in _MODELOS_FISHER:
+            if efetivo == "B2b" and not isinstance(
+                self.model, B2bPLFrequenciaEmpirica
+            ):
+                raise GenerationError("B2b exige B2bPLFrequenciaEmpirica ajustado.")
+            if efetivo == "B2b" and self.model._w is None:
+                raise GenerationError("B2b não foi ajustado. Chame ajustar().")
+            self._validar_vetor_pesos()
+            return
+
+        if efetivo == "M4":
+            if not isinstance(self.model, SeqPLModel):
+                raise GenerationError("M4 exige SeqPLModel.")
+            self._exigir_janela()
+            return
+
+        if efetivo in _MODELOS_NEURAIS_POSICIONAIS:
+            if not isinstance(self.model, LSTMSeisCabecas):
+                raise GenerationError(
+                    f"{self.model_name} exige LSTMSeisCabecas. "
+                    "O M3 é alias explícito de M5-SET (emenda E-001); o "
+                    "produto posicional empírico é o baseline B2a."
+                )
+            self._exigir_janela()
+            return
+
+        raise GenerationError(f"Sem rotina de geração para {self.model_name}.")
+
+    def _exigir_janela(self) -> None:
+        if self._x_seq is None:
+            raise GenerationError(
+                f"O modelo {self.model_name} exige `janela_inferencia` "
+                "(x_seq/x_static) para o forward pass neural."
+            )
+
+    # ------------------------------------------------------------------
+    # Pesos e temperatura
+    # ------------------------------------------------------------------
+    def _vetor_pesos(self) -> np.ndarray:
+        try:
+            w = (
+                self.model._w
+                if self.modelo_efetivo == "B2b"
+                else self.model.pesos
+            )
+        except ValueError as exc:
+            raise GenerationError(
+                f"Modelo {self.model_name} não está ajustado: {exc}"
+            ) from exc
+        if w is None:
+            raise GenerationError(
+                f"Modelo {self.model_name} não está ajustado (sem pesos)."
+            )
+        w = np.asarray(w, dtype=np.float64).ravel()
+        if w.size != NUM_CLASSES:
+            raise GenerationError(
+                f"Esperados {NUM_CLASSES} pesos; recebidos {w.size}."
+            )
+        if not np.all(np.isfinite(w)) or np.any(w <= 0.0):
+            raise GenerationError(
+                "Pesos devem ser finitos e estritamente positivos."
+            )
+        return w
+
+    def _validar_vetor_pesos(self) -> None:
+        self._vetor_pesos()
+
+    def _temperar_pesos(self, w: np.ndarray) -> np.ndarray:
+        """Aplica ``w ** (1/T)`` mantendo a escala controlada."""
+        if self.temperature == 1.0:
+            return w
+        w_t = np.power(w, 1.0 / self.temperature)
+        media = float(np.mean(w_t))
+        if not np.isfinite(media) or media <= 0.0:
+            raise GenerationError(
+                "Temperatura produziu pesos não finitos; verifique T e os pesos."
+            )
+        return w_t / media
+
+    def _temperar_matriz(self, P: np.ndarray) -> np.ndarray:
+        """Aplica ``P_j(c) ** (1/T)`` e renormaliza cada linha."""
+        P = np.asarray(P, dtype=np.float64)
+        if P.ndim != 2:
+            raise GenerationError(
+                f"Matriz posicional deve ser 2-D; recebido {P.ndim}-D."
+            )
+        if not np.all(np.isfinite(P)) or np.any(P < 0.0):
+            raise GenerationError(
+                "Matriz posicional contém valores não finitos ou negativos."
+            )
+        if self.temperature == 1.0:
+            return P
+        Q = np.power(P, 1.0 / self.temperature)
+        somas = Q.sum(axis=1, keepdims=True)
+        if np.any(somas <= 0.0):
+            raise GenerationError(
+                "Temperatura produziu linhas sem massa de probabilidade."
+            )
+        return Q / somas
+
+    # ------------------------------------------------------------------
+    # API pública
+    # ------------------------------------------------------------------
     def generate(
         self,
         K: int = DEFAULT_K,
@@ -96,6 +383,7 @@ class Generator:
         dataset_hash: str | None = None,
         config_hash: str | None = None,
         commit: str | None = None,
+        model_hash: str | None = None,
     ) -> GenerationResult:
         """Gera K jogos válidos.
 
@@ -108,6 +396,7 @@ class Generator:
             dataset_hash: Hash do dataset usado.
             config_hash: Hash da configuração usada.
             commit: Hash do commit Git.
+            model_hash: Hash do modelo/artefato usado.
 
         Returns:
             GenerationResult com os jogos e metadados.
@@ -118,296 +407,225 @@ class Generator:
             raise GenerationError(
                 f"max_shared_numbers deve estar entre 0 e {NUM_DEZENAS_JOGO}."
             )
+        if max_attempts_factor <= 0:
+            raise GenerationError("max_attempts_factor deve ser > 0.")
 
-        max_attempts = max_attempts_factor * K
+        # Modelos pontuais produzem um único conjunto determinístico.
+        alvo = 1 if self.modelo_efetivo in _MODELOS_PONTUAIS else K
+        max_attempts = max_attempts_factor * alvo
         games: list[list[int]] = []
         attempts = 0
 
-        while len(games) < K and attempts < max_attempts:
+        while len(games) < alvo and attempts < max_attempts:
             attempts += 1
             game = self._sample_one_game()
             if self._is_diverse(game, games, max_shared_numbers):
-                games.append(sorted(game))
+                games.append(sorted(int(d) for d in game))
 
-        saturated = len(games) < K
+        saturado = len(games) < K
 
         metadata = GenerationMetadata(
             timestamp=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
             model_name=self.model_name,
-            model_hash=None,  # Preenchido pelo chamador se houver modelo
+            model_hash=model_hash,
             dataset_hash=dataset_hash,
             config_hash=config_hash,
             commit=commit,
             seed=self.seed,
-            strategy=self.model_name,
+            strategy=self.modelo_efetivo,
             K=K,
             diversity=max_shared_numbers,
             attempts=attempts,
-            saturated=saturated,
+            saturated=saturado,
             games=games,
             temperature=self.temperature,
         )
 
         return GenerationResult(games=games, metadata=metadata)
 
+    # ------------------------------------------------------------------
+    # Dispatcher
+    # ------------------------------------------------------------------
     def _sample_one_game(self) -> list[int]:
         """Amostra um único conjunto de 6 dezenas."""
-        if self.model_name == "M0":
+        efetivo = self.modelo_efetivo
+
+        if efetivo in _MODELOS_UNIFORMES:
             return self._sample_uniform()
-        elif self.model_name in ("M1", "M2", "M3"):
-            return self._sample_from_model_weights()
-        elif self.model_name in ("M4", "M5"):
-            return self._sample_from_neural_model()
-        else:
-            raise GenerationError(f"Modelo não suportado: {self.model_name}")
-
-    def _obter_distribuicoes_posicao(
-        self,
-    ) -> list[dict[int, float]]:
-        """Obtém distribuições de probabilidade por posição para modelos neurais.
-
-        Para M4 (SeqPLModel): faz forward pass pela rede para obter
-        pesos w_{j,i} por passo j e dezena i.
-        Para M5 (LSTMSeisCabecas): obtém as saídas dos 6 softmax heads.
-
-        Returns:
-            Lista de k dicionários {dezena: probabilidade}, um por posição.
-        """
-        if self.model is None:
-            raise GenerationError(
-                "Modelo neural não fornecido para obtenção de distribuições."
+        if efetivo in _MODELOS_PL:
+            return self._sample_pl(self._temperar_pesos(self._vetor_pesos()))
+        if efetivo in _MODELOS_FISHER:
+            return self._sample_fisher(
+                self._temperar_pesos(self._vetor_pesos())
             )
-        if self.janela_inferencia is None:
-            raise GenerationError(
-                "Janela de inferência não fornecida para modelo neural."
+        if efetivo == "B2a":
+            return self._sample_positional(
+                self._temperar_matriz(self.model._P_j)
+            )
+        if efetivo == "B1":
+            return [int(d) for d in self.model.conjunto_predito()]
+        if efetivo == "B3":
+            assert self.concurso_alvo is not None
+            return [
+                int(d)
+                for d in self.model.predizer_para_concurso(self.concurso_alvo)
+            ]
+        if efetivo == "M4":
+            return self._sample_seq_pl()
+        if efetivo in _MODELOS_NEURAIS_POSICIONAIS:
+            return self._sample_positional(
+                self._temperar_matriz(self._matriz_posicional_neural())
             )
 
-        # Normaliza a janela para (1, W, 61)
-        janela = np.asarray(self.janela_inferencia, dtype=np.float32)
-        if janela.ndim == 2:
-            janela = janela[np.newaxis, :, :]  # (1, W, 61)
+        raise GenerationError(f"Sem rotina de amostragem para {self.model_name}.")
 
-        n_passos = NUM_DEZENAS_JOGO
-        n_dezenas = self.model._N
-
-        distribuicoes: list[dict[int, float]] = []
-
-        if isinstance(self.model, SeqPLModel):
-            # Forward pass pela rede SeqPL: saída (batch, k, N)
-            rede = self.model._obter_ou_construir_rede()
-            alvos_virada = np.zeros((1, 1), dtype=np.float32)
-            pesos = rede.predict([janela, alvos_virada], verbose=0)  # (1, k, N)
-            pesos = pesos[0]  # (k, N)
-
-            for j in range(n_passos):
-                w_j = pesos[j]  # (N,)
-                # Normaliza para somar 1 sobre as dezenas disponíveis
-                w_j = np.maximum(w_j, 1e-12)
-                w_j = w_j / np.sum(w_j)
-                dist = {int(i + 1): float(w_j[i]) for i in range(n_dezenas)}
-                distribuicoes.append(dist)
-
-        elif isinstance(self.model, LSTMSeisCabecas):
-            # Forward pass pela rede LSTM de 6 cabeças
-            rede = self.model._obter_ou_construir_rede()
-            alvos_virada = np.zeros((1, 1), dtype=np.float32)
-            previsoes = rede.predict([janela, alvos_virada], verbose=0)  # (1, k, N)
-            previsoes = previsoes[0]  # (k, N)
-
-            for j in range(n_passos):
-                p_j = previsoes[j]  # (N,)
-                p_j = np.maximum(p_j, 1e-12)
-                p_j = p_j / np.sum(p_j)
-                dist = {int(i + 1): float(p_j[i]) for i in range(n_dezenas)}
-                distribuicoes.append(dist)
-
-        else:
-            raise GenerationError(
-                f"Tipo de modelo neural não suportado: {type(self.model).__name__}"
-            )
-
-        self._distribuicoes_posicao = distribuicoes
-        return distribuicoes
-
+    # ------------------------------------------------------------------
+    # Amostradores
+    # ------------------------------------------------------------------
     def _sample_uniform(self) -> list[int]:
         """Amostra 6 dezenas uniformes sem reposição."""
         return sorted(
             self.rng.choice(NUM_CLASSES, size=NUM_DEZENAS_JOGO, replace=False) + 1
         )
 
-    def _sample_from_model_weights(self) -> list[int]:
-        """Amostra usando pesos PL/Fisher (M1, M2).
-
-        Para M3, usa _sample_from_positional_model.
-        Para M2 (Fisher), usa amostragem recursiva exata por DP (math_spec §9.3).
-        Para M1 (PL), usa amostragem sequencial condicionada (exata para PL).
-        """
-        if self.model_name == "M3":
-            return self._sample_from_positional_model()
-
-        # Obtém pesos do modelo (M1, M2)
-        if hasattr(self.model, "pesos"):
-            w = self.model.pesos  # array numpy de 60 pesos
-        else:
-            raise GenerationError(
-                f"Modelo {self.model_name} não expõe pesos para amostragem."
-            )
-
-        w = np.array(w, dtype=np.float64)
-        if np.any(w <= 0):
-            raise GenerationError("Pesos devem ser estritamente positivos.")
-
-        if self.model_name == "M2":
-            return self._sample_from_fisher(w)
-
-        # M1: amostragem sequencial PL (exata para Plackett–Luce)
-        w = w / np.sum(w)
-        n_dezenas_modelo = len(w)
-        available_indices = list(range(n_dezenas_modelo))
-        available_weights = w.copy()
-        chosen = []
+    def _sample_pl(self, w: np.ndarray) -> list[int]:
+        """Amostragem sequencial Plackett-Luce (exata para PL)."""
+        disponiveis = np.arange(NUM_CLASSES)
+        pesos = np.asarray(w, dtype=np.float64).copy()
+        escolhidos: list[int] = []
 
         for _ in range(NUM_DEZENAS_JOGO):
-            if len(available_indices) == 0:
-                break
-            total = available_weights.sum()
-            if total <= 0:
-                break
-            probs = available_weights / total
-            probs = probs / probs.sum()
-            idx = self.rng.choice(len(available_indices), p=probs)
-            chosen_idx = available_indices[idx]
-            chosen.append(chosen_idx + 1)
-            available_indices.pop(idx)
-            available_weights = np.delete(available_weights, idx)
+            total = float(pesos.sum())
+            if total <= 0.0:
+                raise GenerationError("Massa de pesos esgotada na amostragem PL.")
+            probs = pesos / total
+            idx = int(self.rng.choice(len(disponiveis), p=probs))
+            escolhidos.append(int(disponiveis[idx]) + 1)
+            disponiveis = np.delete(disponiveis, idx)
+            pesos = np.delete(pesos, idx)
 
-        return sorted(chosen)
+        return sorted(escolhidos)
 
-    def _sample_from_fisher(self, w: np.ndarray) -> list[int]:
-        """Amostragem recursiva exata para M2 (Fisher).
-
-        Implementa math_spec.md §9.3 / Apêndice A.5:
-        Para um conjunto de tamanho k restante e pesos w:
-        1. Calcular e_{k-1}(w_{-i}) para cada i por DP.
-        2. Amostrar o primeiro elemento i com probabilidade
-           π_i = w_i * e_{k-1}(w_{-i}) / (k * e_k(w)).
-        3. Remover i, decrementar k, repetir.
-
-        Isso produz cada conjunto S com probabilidade exata
-        prod_{i in S} w_i / e_k(w).
-        """
-        N = len(w)
-        k = self.model._k if self.model is not None else NUM_DEZENAS_JOGO
-        w = w / np.sum(w)  # normaliza para estabilidade
+    def _sample_fisher(self, w: np.ndarray) -> list[int]:
+        """Amostragem recursiva exata para M2 (Fisher), spec §21.2."""
+        n = len(w)
+        k = NUM_DEZENAS_JOGO
+        w = np.asarray(w, dtype=np.float64)
+        w = w / np.sum(w)
 
         def calcular_e_k(w_sub: np.ndarray, k_sub: int) -> float:
-            """Calcula e_{k_sub}(w_sub) por programação dinâmica em O(N*k)."""
             e = np.zeros(k_sub + 1, dtype=np.float64)
             e[0] = 1.0
-            n_elem = len(w_sub)
-            for i in range(n_elem):
+            for i in range(len(w_sub)):
                 wi = w_sub[i]
-                max_j = min(i + 1, k_sub)
-                for j in range(max_j, 0, -1):
+                for j in range(min(i + 1, k_sub), 0, -1):
                     e[j] += wi * e[j - 1]
             return float(e[k_sub])
 
-        chosen = []
-        remaining_indices = list(range(N))
-        remaining_weights = w.copy()
+        escolhidos: list[int] = []
+        indices_restantes = list(range(n))
+        pesos_restantes = w.copy()
         k_restante = k
 
-        while k_restante > 0 and len(remaining_indices) > 0:
-            e_k = calcular_e_k(remaining_weights, k_restante)
-            if e_k <= 0:
+        while k_restante > 0 and indices_restantes:
+            e_k = calcular_e_k(pesos_restantes, k_restante)
+            if e_k <= 0.0:
                 break
-
-            # Para cada i restante, calcular e_{k-1}(w_{-i})
             pesos_amostragem = []
-            for idx in range(len(remaining_indices)):
-                wi = remaining_weights[idx]
-                w_sem_i = np.delete(remaining_weights, idx)
+            for idx in range(len(indices_restantes)):
+                wi = pesos_restantes[idx]
+                w_sem_i = np.delete(pesos_restantes, idx)
                 e_km1 = calcular_e_k(w_sem_i, k_restante - 1)
-                pi = wi * e_km1 / (k_restante * e_k)
-                pesos_amostragem.append(pi)
-
-            total = sum(pesos_amostragem)
-            if total <= 0:
+                pesos_amostragem.append(wi * e_km1 / (k_restante * e_k))
+            total = float(sum(pesos_amostragem))
+            if total <= 0.0:
                 break
-            probs = [p / total for p in pesos_amostragem]
-
-            escolhido_idx = int(self.rng.choice(len(remaining_indices), p=probs))
-            escolhido = remaining_indices[escolhido_idx] + 1  # 1-based
-            chosen.append(escolhido)
-
-            remaining_indices.pop(escolhido_idx)
-            remaining_weights = np.delete(remaining_weights, escolhido_idx)
+            probs = np.asarray(pesos_amostragem, dtype=np.float64) / total
+            idx = int(self.rng.choice(len(indices_restantes), p=probs))
+            escolhidos.append(indices_restantes[idx] + 1)
+            indices_restantes.pop(idx)
+            pesos_restantes = np.delete(pesos_restantes, idx)
             k_restante -= 1
 
-        return sorted(chosen)
-
-    def _sample_from_positional_model(self) -> list[int]:
-        """Amostra para M3 (Produto Posicional) por amostragem backward exata (DP).
-
-        Usa a matriz P do PositionalModel e delega para _backward_sample_from_P,
-        que produz cada conjunto S com probabilidade exata
-        prod_j P_j(d_j) / Z (diferente da amostragem sequencial truncada M3-seq).
-        """
-        if not hasattr(self.model, "_P"):
+        if len(escolhidos) != k:
             raise GenerationError(
-                "Modelo M3 não possui matriz _P de probabilidades positionais."
+                "Amostragem de Fisher não produziu 6 dezenas distintas."
             )
+        return sorted(escolhidos)
 
-        P = self.model._P  # shape (k, N), índice 0-based para dezenas
-        return self._backward_sample_from_P(P)
+    def _matriz_posicional_neural(self) -> np.ndarray:
+        """Obtém (e cacheia) a matriz P (k x N) da rede neural posicional."""
+        if self._P_neural is not None:
+            return self._P_neural
+        assert self._x_seq is not None
+        P = self.model._obter_P_para_janela(self._x_seq, self._x_static)
+        self._P_neural = np.asarray(P, dtype=np.float64)
+        return self._P_neural
 
-    def _distribuicoes_para_matriz_P(
-        self, distribuicoes: list[dict[int, float]]
-    ) -> np.ndarray:
-        """Converte uma lista de k dicionários {dezena: probabilidade} em
-        uma matriz P (k, N) para uso na amostragem backward DP.
+    def _sample_seq_pl(self) -> list[int]:
+        """Amostragem sequencial Plackett-Luce para M4.
 
-        Args:
-            distribuicoes: lista de k dicionários, um por posição j.
-
-        Returns:
-            np.ndarray shape (k, N) com P[j, c-1] = probabilidade da dezena c
-            na posição j (0-based para c).
+        A probabilidade sequencial do M4 é
+        ``P_ord(pi) = prod_j w_{j, pi_j} / (W_j - soma_{l<j} w_{j, pi_l})``.
+        Amostrar cada passo com essa normalização reproduz exatamente a
+        pseudo-likelihood do modelo; o DP posicional amostraria outra
+        distribuição e por isso não é usado aqui.
         """
-        k = len(distribuicoes)
-        N = self.model._N if self.model is not None else NUM_CLASSES
-        P = np.zeros((k, N), dtype=np.float64)
-        for j, dist in enumerate(distribuicoes):
-            for d, p in dist.items():
-                if 1 <= d <= N:
-                    P[j, d - 1] = float(p)
-        return P
+        assert self._x_seq is not None
+        W = self.model._obter_pesos_para_janela(self._x_seq, self._x_static)
+        W = np.asarray(W, dtype=np.float64)
+        if W.shape != (NUM_DEZENAS_JOGO, NUM_CLASSES):
+            raise GenerationError(
+                "Pesos do M4 devem ter shape "
+                f"({NUM_DEZENAS_JOGO}, {NUM_CLASSES}); recebido {W.shape}."
+            )
+        if not np.all(np.isfinite(W)) or np.any(W < 0.0):
+            raise GenerationError("Pesos do M4 contêm valores inválidos.")
+        if self.temperature != 1.0:
+            W = np.power(W, 1.0 / self.temperature)
 
-    def _backward_sample_from_P(self, P: np.ndarray) -> list[int]:
-        """Amostragem backward exata por DP (math_spec.md §9.3 / Apêndice A.4).
+        usados: set[int] = set()
+        escolhidos: list[int] = []
+        for j in range(NUM_DEZENAS_JOGO):
+            disponiveis = [i for i in range(NUM_CLASSES) if i not in usados]
+            pesos = W[j, disponiveis]
+            total = float(pesos.sum())
+            if total <= 0.0:
+                raise GenerationError(
+                    f"M4: massa de pesos nula no passo {j + 1}."
+                )
+            probs = pesos / total
+            idx = int(self.rng.choice(len(disponiveis), p=probs))
+            escolhido = disponiveis[idx]
+            usados.add(escolhido)
+            escolhidos.append(escolhido + 1)
+
+        return sorted(escolhidos)
+
+    def _sample_positional(self, P: np.ndarray) -> list[int]:
+        """Amostragem backward exata pelo DP (spec §21.3)."""
+        P = np.asarray(P, dtype=np.float64)
+        if P.shape != (NUM_DEZENAS_JOGO, NUM_CLASSES):
+            raise GenerationError(
+                "Matriz posicional deve ter shape "
+                f"({NUM_DEZENAS_JOGO}, {NUM_CLASSES}); recebido {P.shape}."
+            )
+        return self._backward_sample(P)
+
+    def _backward_sample(self, P: np.ndarray) -> list[int]:
+        """Amostragem backward exata por DP (spec §21.3).
 
         Produz um conjunto S com probabilidade exata
-        prod_j P_j(d_j) / Z, onde Z é a normalização sobre conjuntos
-        crescentes.
-
-        Args:
-            P: matriz (k, N) com P_j(c) para cada posição j e dezena c.
-
-        Returns:
-            Lista ordenada de k dezenas em [1, N].
+        ``prod_j P_j(d_j) / Z``, onde Z normaliza sobre conjuntos crescentes.
         """
         k = P.shape[0]
         N = P.shape[1]
 
-        # --- Passo 1 e 2: DP forward para F e Z ---
         F = np.zeros((k, N), dtype=np.float64)
-
-        # Cabeça 0: d1 em 1..(N-k+1) -> índice 0..(N-k)
         max_c0 = N - k
         for c in range(0, max_c0 + 1):
             F[0, c] = P[0, c]
 
-        # Cabeças 1 a k-1
         for j in range(1, k):
             min_c = j
             max_c = N - (k - j)
@@ -417,67 +635,37 @@ class Generator:
                 F[j, c] = P[j, c] * prefix_sum
 
         Z = float(np.sum(F[k - 1, :]))
-        if Z <= 0:
+        if Z <= 0.0:
             raise GenerationError("Z calculado é zero; não é possível amostrar.")
 
-        # --- Passo 3: amostrar d_k (última posição, índice k-1) ---
         last_probs = F[k - 1, :] / Z
-        last_valid = np.where(last_probs > 0)[0]
+        last_valid = np.where(last_probs > 0.0)[0]
         if len(last_valid) == 0:
             raise GenerationError("Nenhuma dezena válida para a última posição.")
         escolhido_c = int(self.rng.choice(last_valid, p=last_probs[last_valid]))
-        chosen = [escolhido_c + 1]  # 1-based
+        chosen = [escolhido_c + 1]
 
-        # --- Passo 4: amostrar d_{k-1} .. d_1 de trás para frente ---
         for j in range(k - 2, -1, -1):
-            # chosen[-1] eh 1-based; índice zero-based máximo com c < d_{j+1}
             limite_superior = chosen[-1] - 2
             c_min = j
             c_max = min(limite_superior, N - (k - j))
-
             if c_max < c_min:
-                # Não há dezenas válidas; fallback aleatório
-                restante = [d for d in range(1, N + 1) if d not in chosen]
-                if not restante:
-                    break
-                escolhido = int(self.rng.choice(restante))
-                chosen.append(escolhido)
-                continue
+                raise GenerationError(
+                    f"DP posicional sem candidatos válidos na posição {j + 1}."
+                )
 
             pos_probs = F[j, c_min : c_max + 1]
             total = float(np.sum(pos_probs))
-            if total <= 0:
-                pos_probs = np.ones(c_max - c_min + 1, dtype=np.float64)
-                total = float(len(pos_probs))
+            if total <= 0.0:
+                raise GenerationError(
+                    f"DP posicional com massa nula na posição {j + 1}."
+                )
             pos_probs = pos_probs / total
-
             escolhido_idx = int(self.rng.choice(len(pos_probs), p=pos_probs))
-            escolhido_c = c_min + escolhido_idx
-            chosen.append(escolhido_c + 1)  # 1-based
+            chosen.append(c_min + escolhido_idx + 1)
 
         chosen.sort()
         return chosen
-
-    def _sample_from_neural_model(self) -> list[int]:
-        """Amostra usando rede neural (M4/M5) com backward DP exato.
-
-        Obtém distribuições por posição via forward pass na janela de
-        inferência e amostra por backward DP, produzindo cada conjunto com
-        probabilidade exata P_M3(S) = prod_j P_j(d_j) / Z.
-        """
-        if self.model is None:
-            raise GenerationError(
-                "Modelo neural não fornecido. Passe o modelo treinado."
-            )
-
-        # Obter (ou cachear) distribuições por posição
-        if self._distribuicoes_posicao is None:
-            self._obter_distribuicoes_posicao()
-
-        assert self._distribuicoes_posicao is not None
-
-        P = self._distribuicoes_para_matriz_P(self._distribuicoes_posicao)
-        return self._backward_sample_from_P(P)
 
     def _is_diverse(
         self,
@@ -488,8 +676,7 @@ class Generator:
         """Verifica se o candidato respeita o filtro de diversidade."""
         cand_set = set(candidate)
         for existing_game in existing:
-            shared = len(cand_set & set(existing_game))
-            if shared > max_shared:
+            if len(cand_set & set(existing_game)) > max_shared:
                 return False
         return True
 
@@ -503,14 +690,19 @@ def generate_from_model(
     dataset_hash: str | None = None,
     config_hash: str | None = None,
     commit: str | None = None,
-    janela_inferencia: np.ndarray | None = None,
+    model_hash: str | None = None,
+    janela_inferencia: Any = None,
+    temperature: float = 1.0,
+    concurso_alvo: int | None = None,
 ) -> GenerationResult:
     """Função de conveniência para gerar jogos com um modelo."""
     generator = Generator(
         model_name=model_name,
         model=model,
         seed=seed,
+        temperature=temperature,
         janela_inferencia=janela_inferencia,
+        concurso_alvo=concurso_alvo,
     )
     return generator.generate(
         K=K,
@@ -518,11 +710,12 @@ def generate_from_model(
         dataset_hash=dataset_hash,
         config_hash=config_hash,
         commit=commit,
+        model_hash=model_hash,
     )
 
 
 def _to_json_serializable(obj: Any) -> Any:
-    """Converte tipos numpy (np.int64, np.float64, etc.) para tipos nativos Python."""
+    """Converte tipos numpy (np.int64, np.float64, etc.) para tipos nativos."""
     if isinstance(obj, (np.integer,)):
         return int(obj)
     if isinstance(obj, (np.floating,)):
@@ -542,26 +735,15 @@ def save_generation(
     result: GenerationResult,
     output_dir: Path = Path("artifacts/generations"),
 ) -> Path:
-    """Salva uma geração como arquivo JSON imutável.
-
-    Args:
-        result: Resultado da geração.
-        output_dir: Diretório de saída.
-
-    Returns:
-        Caminho do arquivo salvo.
-    """
+    """Salva uma geração como arquivo JSON imutável."""
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Cria nome de arquivo com timestamp e hash
     ts = result.metadata.timestamp.replace(":", "-").replace(".", "-")
     content_hash = hashlib.sha256(
         json.dumps(_to_json_serializable(result.games), sort_keys=True).encode()
     ).hexdigest()[:8]
-    filename = f"{ts}_{content_hash}.json"
-    filepath = output_dir / filename
+    filepath = output_dir / f"{ts}_{content_hash}.json"
 
-    # Converte para dict serializável (tipos nativos Python)
     data = {
         "criado_em": result.metadata.timestamp,
         "modelo": result.metadata.model_name,
