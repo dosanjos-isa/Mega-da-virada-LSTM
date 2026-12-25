@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -52,6 +53,22 @@ def _git_commit() -> str | None:
         return r.stdout.strip() or None if r.returncode == 0 else None
     except Exception:
         return None
+
+
+def _config_hash() -> str:
+    cfg = {
+        "blocos": [BLOCO_TREINO_FIM, BLOCO_VAL_INICIO, BLOCO_VAL_FIM, BLOCO_EVAL_INICIO, BLOCO_EVAL_FIM],
+        "reps": REPS,
+        "seeds_perm": SEEDS_PERM,
+        "seeds_modelo": SEEDS_MODELO,
+        "combos": [c["nome"] for c in COMBOS],
+        "epocas": 100,
+        "paciencia": 10,
+        "lr_m1": 1e-2,
+        "lr_neural": 1e-3,
+        "window_size": 20,
+    }
+    return hashlib.sha256(json.dumps(cfg, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def _now() -> str:
@@ -180,13 +197,15 @@ def _score_neural_eval(model, X_all: np.ndarray, tgt_idx: np.ndarray, dezenas: n
 
 def _run_one_m1(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: int, seed_modelo: int, log_file: Path | None) -> dict[str, Any]:
     conc, dezenas, is_virada, tr_mask, val_mask, eval_mask = _split(df)
-    fit_mask = tr_mask | val_mask
-    dezenas_fit = dezenas.copy()
+    # E-003: permutar alvos no conjunto 1-2470 inteiro, ANTES de separar os blocos,
+    # e usar os permutados nos três (treino/val/avaliação).
+    block_mask = conc <= BLOCO_EVAL_FIM
+    dezenas_perm = dezenas.copy()
     if combo["tipo"] == "rotulos_permutados":
-        dezenas_fit = _permuta_alvos(dezenas_fit, fit_mask, seed_perm)
+        dezenas_perm = _permuta_alvos(dezenas_perm, block_mask, seed_perm)
 
-    dados_tr = [tuple(int(d) for d in row) for row in dezenas_fit[tr_mask]]
-    dados_val = [tuple(int(d) for d in row) for row in dezenas_fit[val_mask]]
+    dados_tr = [tuple(int(d) for d in row) for row in dezenas_perm[tr_mask]]
+    dados_val = [tuple(int(d) for d in row) for row in dezenas_perm[val_mask]]
     dados_fit = dados_tr + dados_val
     frac_val = len(dados_val) / max(1, len(dados_fit))
 
@@ -204,7 +223,7 @@ def _run_one_m1(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: in
     dt = time.time() - t0
     _log(f"{combo['nome']} rep={rep} seed_perm={seed_perm} seed_modelo={seed_modelo} epocas={len(hist.get('loss',[]))} tempo_s={dt:.2f}", log_file)
 
-    eval_dezenas = dezenas[eval_mask]  # avaliação sempre no real (não permutado)
+    eval_dezenas = dezenas_perm[eval_mask]  # permutado (E-003: usar permutados nos três blocos)
     lp_model = _score_m1_eval(model, eval_dezenas)
     lp_b0 = _logp_b0(eval_dezenas)
     delta = lp_model - lp_b0
@@ -219,15 +238,16 @@ def _run_one_m1(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: in
 
 def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: int, seed_modelo: int, log_file: Path | None) -> dict[str, Any]:
     conc, dezenas, is_virada, tr_mask, val_mask, eval_mask = _split(df)
-    fit_mask = tr_mask | val_mask
-    dezenas_fit = dezenas.copy()
+    # E-003: permutar alvos no conjunto 1-2470 inteiro, ANTES de separar os blocos,
+    # e usar os permutados nos três (treino/val/avaliação).
+    block_mask = conc <= BLOCO_EVAL_FIM
+    dezenas_perm = dezenas.copy()
     if combo["tipo"] == "rotulos_permutados":
-        dezenas_fit = _permuta_alvos(dezenas_fit, fit_mask, seed_perm)
+        dezenas_perm = _permuta_alvos(dezenas_perm, block_mask, seed_perm)
 
-    # Monta janelas sobre série completa (com alvos possivelmente permutados no fit).
-    X_all, y_idx, y_v, tgt_idx = _build_windows_from_arrays(dezenas_fit, is_virada, window_size=20)
+    # Monta janelas sobre série completa (com alvos possivelmente permutados no bloco 1-2470).
+    X_all, y_idx, y_v, tgt_idx = _build_windows_from_arrays(dezenas_perm, is_virada, window_size=20)
     # separar treino/val por alvo
-    fit_set = set(int(i) for i in np.where(fit_mask)[0])
     tr_set = set(int(i) for i in np.where(tr_mask)[0])
     val_set = set(int(i) for i in np.where(val_mask)[0])
 
@@ -240,7 +260,7 @@ def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm
     X_val, y_val, v_val = X_all[val_sel], y_idx[val_sel], y_v[val_sel]
 
     if combo["tipo"] == "entradas_aleatorias":
-        # Aleatoriza entradas mantendo alvos reais (apenas janelas de treino/val; avaliação fica real)
+        # Aleatoriza entradas mantendo alvos reais (janelas de treino/val; avaliação usa janelas reais)
         X_tr = _aleatoriza_entradas_multihot(X_tr, seed_perm)
         X_val = _aleatoriza_entradas_multihot(X_val, seed_perm + 99991)
 
@@ -252,10 +272,11 @@ def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm
     else:
         raise SanityC6Error(f"Modelo neural não suportado no C6: {combo['modelo']}")
 
-    dados_para_treino = [tuple(int(d) for d in row) for row in dezenas_fit[tr_mask | val_mask]]
+    dados_tr_list = [tuple(int(x) for x in dezenas_perm[int(tgt_idx[i])]) for i in tr_sel]
+    y_val_list = [tuple(int(x) for x in dezenas_perm[int(tgt_idx[i])]) for i in val_sel]
     t0 = time.time()
     model.treinar(
-        dados=dados_para_treino,
+        dados=dados_tr_list,
         janelas=X_tr,
         alvos_virada=v_tr,
         epocas=100,
@@ -269,17 +290,12 @@ def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm
     dt = time.time() - t0
     _log(f"{combo['nome']} rep={rep} seed_perm={seed_perm} seed_modelo={seed_modelo} tempo_s={dt:.2f}", log_file)
 
-    # Avaliação no real (não permutado)
-    X_real, _, _, tgt_real = _build_windows_from_arrays(dezenas, is_virada, window_size=20)
-    lp_model = _score_neural_eval(model, X_real, tgt_real, dezenas, eval_mask)
-    eval_dezenas = dezenas[eval_mask]
-    lp_b0 = _logp_b0(eval_dezenas)
-    # alinhar tamanhos (eval_mask inclui posições; janelas só a partir de window_size)
-    # _score_neural_eval já filtrou por eval_mask; lp_b0 precisa filtrar igual
+    # Avaliação: usa mesmos alvos do bloco 1-2470 (permutados se tipo=rotulos_permutados).
+    X_eval, _, _, tgt_eval = _build_windows_from_arrays(dezenas_perm, is_virada, window_size=20)
+    lp_model = _score_neural_eval(model, X_eval, tgt_eval, dezenas_perm, eval_mask)
     eval_indices = [int(i) for i in np.where(eval_mask)[0] if int(i) >= 20]
-    lp_b0 = _logp_b0(dezenas[np.array(eval_indices, dtype=np.int32)])
+    lp_b0 = _logp_b0(dezenas_perm[np.array(eval_indices, dtype=np.int32)])
     if len(lp_model) != len(lp_b0):
-        # fallback: truncar para o menor (não deveria ocorrer)
         n = min(len(lp_model), len(lp_b0))
         lp_model = lp_model[:n]
         lp_b0 = lp_b0[:n]
@@ -306,7 +322,7 @@ def _rep_path(out_dir: Path, combo_nome: str, rep: int) -> Path:
     return _combo_dir(out_dir, combo_nome) / f"rep_{rep:02d}.json"
 
 
-def _load_done(out_dir: Path, combo_nome: str) -> dict[int, dict[str, Any]]:
+def _load_done(out_dir: Path, combo_nome: str, *, esperado_commit: str | None, esperado_hash: str | None, esperado_config: str) -> dict[int, dict[str, Any]]:
     done: dict[int, dict[str, Any]] = {}
     d = _combo_dir(out_dir, combo_nome)
     if not d.exists():
@@ -314,9 +330,17 @@ def _load_done(out_dir: Path, combo_nome: str) -> dict[int, dict[str, Any]]:
     for p in sorted(d.glob("rep_*.json")):
         try:
             obj = json.loads(p.read_text(encoding="utf-8"))
-            done[int(obj["rep"])] = obj
         except Exception:
             continue
+        # Recusa retomada de outro commit/config/hash
+        for k, esperado, rotulo in [
+            ("commit", esperado_commit, "commit"),
+            ("hash_dataset", esperado_hash, "hash_dataset"),
+            ("config_hash", esperado_config, "config"),
+        ]:
+            if esperado is not None and obj.get(k) not in (None, esperado):
+                raise SanityC6Error(f"Retomada recusada: {p.name} tem {rotulo}={obj.get(k)!r} != esperado {esperado!r}")
+        done[int(obj["rep"])] = obj
     return done
 
 
@@ -343,18 +367,19 @@ def executar_sanidades_c6(
     log_path = Path(log_file) if log_file else (out_dir / "sanidade_c6.log")
     df, hash_ds = _carregar()
     commit = _git_commit()
-    _log(f"Sanidade C6 iniciando. hash_dataset={hash_ds} commit={commit}", log_path)
+    cfg_hash = _config_hash()
+    _log(f"Sanidade C6 iniciando. hash_dataset={hash_ds} commit={commit} config_hash={cfg_hash}", log_path)
     _log(f"Blocos: treino<= {BLOCO_TREINO_FIM}, val {BLOCO_VAL_INICIO}-{BLOCO_VAL_FIM}, eval {BLOCO_EVAL_INICIO}-{BLOCO_EVAL_FIM} (sem Viradas)", log_path)
 
     combos = [c for c in COMBOS if (only_combos is None or c["nome"] in set(only_combos))]
     total_reps = len(combos) * (max_reps or REPS)
     feitos = 0
     t_global = time.time()
-    resultados: dict[str, Any] = {"hash_dataset": hash_ds, "commit": commit, "inicio": _now(), "combos": {}}
+    resultados: dict[str, Any] = {"hash_dataset": hash_ds, "commit": commit, "config_hash": cfg_hash, "inicio": _now(), "combos": {}}
 
     for combo in combos:
         combo_nome = combo["nome"]
-        done = _load_done(out_dir, combo_nome)
+        done = _load_done(out_dir, combo_nome, esperado_commit=commit, esperado_hash=hash_ds, esperado_config=cfg_hash)
         reps_out: list[dict[str, Any]] = [done[k] for k in sorted(done)]
         n_target = max_reps or REPS
         _log(f"Combo {combo_nome}: {len(done)}/{n_target} reps já salvas (retomada).", log_path)
@@ -368,6 +393,7 @@ def executar_sanidades_c6(
             rec = _run_one(df, combo, rep, seed_perm, seed_modelo, log_path)
             rec["hash_dataset"] = hash_ds
             rec["commit"] = commit
+            rec["config_hash"] = cfg_hash
             rec["timestamp"] = _now()
             p = _rep_path(out_dir, combo_nome, rep)
             p.parent.mkdir(parents=True, exist_ok=True)
