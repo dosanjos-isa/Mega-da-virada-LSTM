@@ -376,7 +376,7 @@ def treinar_walkforward_modelo(
 
     # Determinar seeds
     if seeds is None:
-        if modelo_efetivo in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2", "M1-V"):
             seeds = list(range(SEEDS_MODELO_ESTATICO))
         else:
             seeds = list(range(SEEDS_MODELO_NEURAL))
@@ -417,18 +417,19 @@ def treinar_walkforward_modelo(
         is_virada_treino = is_virada[treino_idx]
         concurso_alvo = int(concursos[teste_idx[0]])
 
-        if modelo_efetivo in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2", "M1-V"):
             # Modelo estático: ajuste por máxima verossimilhança (MLE).
             # A avaliação fora da amostra usa o conjunto de teste do fold
             # (dezenas_teste), NÃO o val_loss interno do treino.
             for seed in seeds:
                 np.random.seed(seed)
-                modelo = (
-                    PlackettLuce() if modelo_efetivo == "M1" else FisherModel()
-                )
+                modelo = FisherModel() if modelo_efetivo == "M2" else PlackettLuce()
                 # MLE real com TensorFlow: Adam, lr=1e-2, max_epochs=100,
                 # early stopping paciência 10, validação cronológica 10%.
                 dados_treino = [tuple(int(d) for d in row) for row in dezenas_treino]
+                pesos_concurso = None
+                if modelo_efetivo == "M1-V":
+                    pesos_concurso = np.where(is_virada_treino == 1, 1.0, 0.05).astype(np.float64)
                 historico = modelo.treinar_mle(
                     dados=dados_treino,
                     epocas=MAX_EPOCHS,
@@ -437,6 +438,7 @@ def treinar_walkforward_modelo(
                     fracao_validacao=VALIDACAO_FRAÇÃO,
                     seed=seed,
                     verbose=0,
+                    pesos_concurso=pesos_concurso,
                 )
                 epocas_executadas = len(historico["loss"])
                 # C2/C7: melhor época = menor perda de validação (não "épocas executadas")

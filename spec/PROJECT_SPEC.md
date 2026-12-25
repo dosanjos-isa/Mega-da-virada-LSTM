@@ -1148,6 +1148,16 @@ O pré-registro estatístico foi incorporado a este documento (seções 15, 16, 
 
 **Impacto:** não altera hipóteses, recortes, alfa, efeito mínimo, modelo primário nem a exigência de M4 para veredito completo.
 
+### Emenda E-005 — M1-V (peso da Virada), sanidades em grupos A/B e ajuste do Plano B (2026-12-25)
+
+**Decisão (D7 — M1-V):** criar variante `M1-V` (Plackett-Luce com peso por concurso). Peso da Virada = 1,0; regular = `alpha = 0,05` (1 Virada = 20 regulares). Escolha do projeto, **sem testar outros valores**. O peso é aplicado na **perda** (soma ponderada / soma dos pesos) e na **inicialização por frequências**; validação e avaliação sempre sem peso. Metadados obrigatórios: alpha, número de Viradas no treino, participação efetiva e N efetivo. `M1-V` gera o prospectivo 2026. M1 sem peso permanece primário em H1 (D6).
+
+**Decisão (D10 — sanidades em grupos):** sanidades divididas em **A** (M1 e M1-V) e **B** (M3 e M5-CCE), com pastas/resultados separados. A libera M1, M1-V e o prospectivo. B libera só os modelos neurais.
+
+**Ajuste da E-004:** o Plano B passa a usar `M1-V` (não M1) para treino final/geração, condicionado às sanidades A com exit 0, 33 ajustes walk-forward do M1-V completos (e M1 conforme plano), código commitado e hash do dataset conferido. Demais condições da E-004 permanecem.
+
+**Impacto:** não altera H1/S1–S5, recortes, alfa estatístico, efeito mínimo, nem a exigência de M4 para veredito completo. M1-V é descritivo e fica fora do Holm. Geração única conforme D8 (K=10, seed modelo 0, seed geração 42, diversidade 4).
+
 ---
 
 ## 35. Histórico de Decisões Arquiteturais

@@ -34,13 +34,17 @@ REPS = 20
 SEEDS_PERM = list(range(1000, 1020))
 SEEDS_MODELO = list(range(0, 20))
 
-# Combinações E-003 (ordem de execução)
-COMBOS = [
-    {"nome": "M1_rotulos_permutados", "modelo": "M1", "tipo": "rotulos_permutados"},
-    {"nome": "M3_rotulos_permutados", "modelo": "M3", "tipo": "rotulos_permutados"},
-    {"nome": "M3_entradas_aleatorias", "modelo": "M3", "tipo": "entradas_aleatorias"},
-    {"nome": "M5-CCE_entradas_aleatorias", "modelo": "M5-CCE", "tipo": "entradas_aleatorias"},
+# Combinações E-003/E-005 (ordem de execução)
+COMBOS_A = [
+    {"nome": "M1_rotulos_permutados", "modelo": "M1", "tipo": "rotulos_permutados", "grupo": "A"},
+    {"nome": "M1-V_rotulos_permutados", "modelo": "M1-V", "tipo": "rotulos_permutados", "grupo": "A"},
 ]
+COMBOS_B = [
+    {"nome": "M3_rotulos_permutados", "modelo": "M3", "tipo": "rotulos_permutados", "grupo": "B"},
+    {"nome": "M3_entradas_aleatorias", "modelo": "M3", "tipo": "entradas_aleatorias", "grupo": "B"},
+    {"nome": "M5-CCE_entradas_aleatorias", "modelo": "M5-CCE", "tipo": "entradas_aleatorias", "grupo": "B"},
+]
+COMBOS = COMBOS_A + COMBOS_B
 
 
 class SanityC6Error(RuntimeError):
@@ -209,6 +213,11 @@ def _run_one_m1(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: in
     dados_fit = dados_tr + dados_val
     frac_val = len(dados_val) / max(1, len(dados_fit))
 
+    pesos_concurso = None
+    if combo["modelo"] == "M1-V":
+        is_v_fit = is_virada[tr_mask | val_mask]
+        pesos_concurso = np.where(is_v_fit == 1, 1.0, 0.05).astype(np.float64)
+
     model = PlackettLuce()
     t0 = time.time()
     hist = model.treinar_mle(
@@ -219,6 +228,7 @@ def _run_one_m1(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: in
         fracao_validacao=frac_val,  # explícito: cauda = 1871-2170
         seed=seed_modelo,
         verbose=0,
+        pesos_concurso=pesos_concurso,
     )
     dt = time.time() - t0
     _log(f"{combo['nome']} rep={rep} seed_perm={seed_perm} seed_modelo={seed_modelo} epocas={len(hist.get('loss',[]))} tempo_s={dt:.2f}", log_file)
@@ -292,6 +302,11 @@ def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm
 
     # Avaliação: usa mesmos alvos do bloco 1-2470 (permutados se tipo=rotulos_permutados).
     X_eval, _, _, tgt_eval = _build_windows_from_arrays(dezenas_perm, is_virada, window_size=20)
+    if combo["tipo"] == "entradas_aleatorias":
+        # F3: usar janelas aleatórias também na avaliação, com seed própria.
+        eval_sel_all = np.array([i for i, t in enumerate(tgt_eval) if int(t) in set(np.where(eval_mask)[0])], dtype=np.int32)
+        X_eval = X_eval.copy()
+        X_eval[eval_sel_all] = _aleatoriza_entradas_multihot(X_eval[eval_sel_all], seed_perm + 77777)
     lp_model = _score_neural_eval(model, X_eval, tgt_eval, dezenas_perm, eval_mask)
     eval_indices = [int(i) for i in np.where(eval_mask)[0] if int(i) >= 20]
     lp_b0 = _logp_b0(dezenas_perm[np.array(eval_indices, dtype=np.int32)])
@@ -361,6 +376,7 @@ def executar_sanidades_c6(
     max_reps: int | None = None,
     only_combos: list[str] | None = None,
     log_file: str | Path | None = None,
+    grupo: str | None = None,
 ) -> dict[str, Any]:
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -371,11 +387,16 @@ def executar_sanidades_c6(
     _log(f"Sanidade C6 iniciando. hash_dataset={hash_ds} commit={commit} config_hash={cfg_hash}", log_path)
     _log(f"Blocos: treino<= {BLOCO_TREINO_FIM}, val {BLOCO_VAL_INICIO}-{BLOCO_VAL_FIM}, eval {BLOCO_EVAL_INICIO}-{BLOCO_EVAL_FIM} (sem Viradas)", log_path)
 
-    combos = [c for c in COMBOS if (only_combos is None or c["nome"] in set(only_combos))]
+    combos_base = COMBOS
+    if grupo == "A":
+        combos_base = COMBOS_A
+    elif grupo == "B":
+        combos_base = COMBOS_B
+    combos = [c for c in combos_base if (only_combos is None or c["nome"] in set(only_combos))]
     total_reps = len(combos) * (max_reps or REPS)
     feitos = 0
     t_global = time.time()
-    resultados: dict[str, Any] = {"hash_dataset": hash_ds, "commit": commit, "config_hash": cfg_hash, "inicio": _now(), "combos": {}}
+    resultados: dict[str, Any] = {"hash_dataset": hash_ds, "commit": commit, "config_hash": cfg_hash, "grupo": grupo, "inicio": _now(), "combos": {}}
 
     for combo in combos:
         combo_nome = combo["nome"]

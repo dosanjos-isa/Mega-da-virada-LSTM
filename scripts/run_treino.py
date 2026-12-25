@@ -129,7 +129,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--modelo",
-        choices=["M1", "M2", "M3", "M4", "M5-SET", "M5-CCE"],
+        choices=["M1", "M1-V", "M2", "M3", "M4", "M5-SET", "M5-CCE"],
         default="M1",
         help="Modelo a treinar (padrão: M1)",
     )
@@ -178,6 +178,7 @@ def main() -> int:
     )
     parser.add_argument("--sanidade-max-reps", type=int, default=None, help="(Teste) limitar repetições por combo C6.")
     parser.add_argument("--sanidade-combos", type=str, default=None, help="(Teste) combos C6 separados por vírgula.")
+    parser.add_argument("--grupo", choices=["A", "B"], default=None, help="Grupo de sanidade C6: A (M1,M1-V) ou B (M3,M5-CCE).")
     parser.add_argument(
         "--teste-sanidade",
         type=str,
@@ -203,7 +204,7 @@ def main() -> int:
         from lstm_virada.sanity_c6 import executar_sanidades_c6
         out = args.output_dir or "artifacts/sanidade_c6"
         only = [x.strip() for x in args.sanidade_combos.split(",") if x.strip()] if args.sanidade_combos else None
-        resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only)
+        resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only, grupo=args.grupo)
         return int(resultado.get("exit_code", 2))
     # testes individuais legados (sentinela etc.) seguem abaixo
     if args.teste_sanidade:
@@ -367,8 +368,22 @@ def main() -> int:
         n_val = len(val_dados)
         for seed in seeds:
             np.random.seed(seed)
-            if args.modelo in ("M1", "M2"):
-                modelo = PlackettLuce() if args.modelo == "M1" else FisherModel()
+            if args.modelo in ("M1", "M1-V", "M2"):
+                modelo = FisherModel() if args.modelo == "M2" else PlackettLuce()
+                pesos_concurso = None
+                meta_extra = {}
+                if args.modelo == "M1-V":
+                    is_v = dados.get("is_virada")
+                    mask_fit = mask_treino | mask_val
+                    pesos_concurso = np.where(is_v[mask_fit] == 1, 1.0, 0.05).astype(np.float64)
+                    n_vir = int(np.sum(is_v[mask_fit] == 1))
+                    total = float(np.sum(pesos_concurso))
+                    meta_extra = {
+                        "alpha": 0.05,
+                        "n_viradas_treino": n_vir,
+                        "participacao_efetiva_viradas": float(n_vir * 1.0 / total) if total > 0 else 0.0,
+                        "n_efetivo": float((total ** 2) / np.sum(pesos_concurso ** 2)),
+                    }
                 historico = modelo.treinar_mle(
                     dados=dados_fit,
                     epocas=args.epocas,
@@ -377,24 +392,48 @@ def main() -> int:
                     fracao_validacao=max(0.01, n_val / max(1, len(dados_fit))),
                     seed=seed,
                     verbose=0,
+                    pesos_concurso=pesos_concurso,
                 )
                 filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
                 ep_escolhida = int(np.argmin(historico["val_loss"])) + 1 if historico.get("val_loss") else None
-                _salvar_meta(filepath, finalidade="teste-a", ultimo_concurso_treino=2470,
-                             ultimo_concurso_validacao=2772, seed=seed,
-                             epoca_escolhida=ep_escolhida, hash_dataset=dados["hash_dataset"], commit=None)
+                meta = {
+                    "finalidade": "teste-a",
+                    "ultimo_concurso_treino": 2470,
+                    "ultimo_concurso_validacao": 2772,
+                    "seed": seed,
+                    "epoca_escolhida": ep_escolhida,
+                    "hash_dataset": dados["hash_dataset"],
+                    "commit": None,
+                }
+                meta.update(meta_extra)
+                filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
                 print(f"  Salvado: {filepath}")
             else:
                 print(f"  AVISO: modo teste-a para {args.modelo} requer implementação neural dedicada (não executado nesta fase).")
                 break
     elif args.modo == "final":
-        # C7: M1, 1-3074, sem validação e sem early stopping.
-        if args.modelo != "M1":
-            raise SystemExit("Modo final (prospectivo 2026) suportado apenas para M1 (C7/E-003).")
+        # C7/E-005: M1 ou M1-V, 1-3074, sem validação e sem early stopping.
+        if args.modelo not in ("M1", "M1-V"):
+            raise SystemExit("Modo final (prospectivo 2026) suportado apenas para M1/M1-V (C7/E-005).")
         todos_dados = [tuple(int(d) for d in row) for row in dados["dezenas"]]
         for seed in seeds:
             np.random.seed(seed)
             modelo = PlackettLuce()
+            pesos_concurso = None
+            meta_extra = {}
+            if args.modelo == "M1-V":
+                is_v = dados.get("is_virada")
+                pesos_concurso = np.where(is_v == 1, 1.0, 0.05).astype(np.float64)
+                n_vir = int(np.sum(is_v == 1))
+                total = float(np.sum(pesos_concurso))
+                meta_extra = {
+                    "alpha": 0.05,
+                    "n_viradas_treino": n_vir,
+                    "participacao_efetiva_viradas": float(n_vir * 1.0 / total) if total > 0 else 0.0,
+                    "n_efetivo": float((total ** 2) / np.sum(pesos_concurso ** 2)),
+                }
             historico = modelo.treinar_mle(
                 dados=todos_dados,
                 epocas=args.epocas,
@@ -403,11 +442,22 @@ def main() -> int:
                 fracao_validacao=0.0,
                 seed=seed,
                 verbose=0,
+                pesos_concurso=pesos_concurso,
             )
             filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
-            _salvar_meta(filepath, finalidade="final", ultimo_concurso_treino=int(dados["concursos"].max()),
-                         ultimo_concurso_validacao=None, seed=seed,
-                         epoca_escolhida=args.epocas, hash_dataset=dados["hash_dataset"], commit=None)
+            meta = {
+                "finalidade": "final",
+                "ultimo_concurso_treino": int(dados["concursos"].max()),
+                "ultimo_concurso_validacao": None,
+                "seed": seed,
+                "epoca_escolhida": args.epocas,
+                "hash_dataset": dados["hash_dataset"],
+                "commit": None,
+            }
+            meta.update(meta_extra)
+            filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
+                json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
             print(f"  Salvado: {filepath}")
 
     # Salvar resultados do walk-forward em JSON

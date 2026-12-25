@@ -56,7 +56,7 @@ DEFAULT_WINDOW_SIZE: int = 20
 WINDOW_SIZES: tuple[int, ...] = (10, 20, 40)
 
 _MODELOS_NEURAIS: tuple[str, ...] = ("M4", "M5-SET", "M5-CCE")
-_MODELOS_TREINADOS: tuple[str, ...] = ("M1", "M2", "M3", "M4", "M5-SET", "M5-CCE")
+_MODELOS_TREINADOS: tuple[str, ...] = ("M1", "M1-V", "M2", "M3", "M4", "M5-SET", "M5-CCE")
 
 
 def construir_parser() -> argparse.ArgumentParser:
@@ -174,7 +174,7 @@ def _carregar_modelo_treinado(
 
     efetivo = resolver_modelo(modelo)
 
-    if efetivo == "M1":
+    if efetivo in ("M1", "M1-V"):
         return PlackettLuce.load(str(caminho))
     if efetivo == "M2":
         return FisherModel.load(str(caminho))

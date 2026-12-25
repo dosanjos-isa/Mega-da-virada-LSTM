@@ -201,6 +201,7 @@ class PlackettLuce:
         fracao_validacao: float = 0.10,
         seed: int | None = None,
         verbose: int = 0,
+        pesos_concurso: list[float] | np.ndarray | None = None,
     ) -> dict[str, list[float]]:
         """Ajusta os pesos por maxima verossimilhança usando TensorFlow.
 
@@ -225,21 +226,6 @@ class PlackettLuce:
             - "val_loss": log-verossimilhança negativa media por época (validacao)
             - "melhor_epoca": índice da época com melhor val_loss
         """
-        if self._w is not None:
-            # Inicializar a partir dos pesos atuais, se existirem
-            theta_init = np.log(self._w).astype(np.float64)
-        else:
-            # Inicializacao com frequencias empiricas
-            frequencias = np.zeros(self._N, dtype=np.float64)
-            for S in dados:
-                for d in S:
-                    frequencias[int(d) - 1] += 1.0
-            frequencias = np.maximum(frequencias, 1.0)
-            theta_init = np.log(frequencias).astype(np.float64)
-
-        # Aplicar restricao identidade: theta com media zero
-        theta_init = theta_init - np.mean(theta_init)
-
         if seed is not None:
             tf.random.set_seed(seed)
             np.random.seed(seed)
@@ -251,12 +237,42 @@ class PlackettLuce:
 
         n_amostras = len(dados_idx)
 
-        # Split cronologico: ultimo 10% para validacao
-        n_val = max(1, int(n_amostras * fracao_validacao))
+        # Split cronologico: ultimo fracao_validacao para validacao (0 = sem validacao)
+        if fracao_validacao and fracao_validacao > 0:
+            n_val = max(1, int(n_amostras * fracao_validacao))
+        else:
+            n_val = 0
+        n_val = min(n_val, n_amostras - 1) if n_amostras > 1 else 0
         n_treino = n_amostras - n_val
 
         dados_treino_idx = dados_idx[:n_treino]
         dados_val_idx = dados_idx[n_treino:]
+
+        # Pesos por concurso (F2/D7): aplicados na perda e na inicialização; val sem peso.
+        if pesos_concurso is None:
+            pesos_treino = np.ones(n_treino, dtype=np.float64)
+        else:
+            pesos_arr = np.asarray(pesos_concurso, dtype=np.float64)
+            if len(pesos_arr) != n_amostras:
+                raise PlackettLuceError(
+                    f"pesos_concurso deve ter {n_amostras} elementos, recebeu {len(pesos_arr)}."
+                )
+            pesos_treino = np.asarray(pesos_arr[:n_treino], dtype=np.float64)
+
+        if self._w is not None:
+            # Inicializar a partir dos pesos atuais, se existirem
+            theta_init = np.log(self._w).astype(np.float64)
+        else:
+            # Inicializacao com frequencias empiricas (SOMENTE bloco de treino, ponderada)
+            frequencias = np.zeros(self._N, dtype=np.float64)
+            for row, pw in zip(dados_idx[:n_treino], pesos_treino):
+                for d in row:
+                    frequencias[int(d)] += float(pw)
+            frequencias = np.maximum(frequencias, 1e-6)
+            theta_init = np.log(frequencias).astype(np.float64)
+
+        # Aplicar restricao identidade: theta com media zero
+        theta_init = theta_init - np.mean(theta_init)
 
         # Variavel treinável: theta (log-pesos), shape (N,)
         theta = tf.Variable(theta_init, dtype=tf.float64, trainable=True)
@@ -330,10 +346,15 @@ class PlackettLuce:
             return log_prod_w + logsumexp
 
         @tf.function
-        def _perda_batch(batch_idx: tf.Tensor) -> tf.Tensor:
-            """Log-verossimilhança negativa media de um batch."""
+        def _perda_batch(batch_idx: tf.Tensor, pesos: tf.Tensor | None = None) -> tf.Tensor:
+            """Log-verossimilhança negativa media de um batch (ponderada opcionalmente)."""
             log_probs = _log_verossimilhança_batch(batch_idx)
-            return -tf.reduce_mean(log_probs)
+            if pesos is None:
+                return -tf.reduce_mean(log_probs)
+            denom = tf.reduce_sum(pesos)
+            return -tf.reduce_sum(pesos * log_probs) / denom
+
+        pesos_treino_tf = tf.constant(pesos_treino, dtype=tf.float64)
 
         historico: dict[str, list[float]] = {
             "loss": [],
@@ -346,9 +367,9 @@ class PlackettLuce:
         contagem_paciencia = 0
 
         for epoca in range(epocas):
-            # Treino: batch completo (full-batch)
+            # Treino: batch completo (full-batch), ponderado (F2/D7); val sem peso.
             with tf.GradientTape() as tape:
-                perda_treino = _perda_batch(dados_treino_idx)
+                perda_treino = _perda_batch(dados_treino_idx, pesos_treino_tf)
             grads = tape.gradient(perda_treino, [theta])
             optimizer.apply_gradients(zip(grads, [theta], strict=False))
 
@@ -357,9 +378,9 @@ class PlackettLuce:
 
             loss_treino = float(perda_treino)
 
-            # Validacao
+            # Validacao (sempre sem peso)
             if n_val > 0:
-                perda_val = _perda_batch(dados_val_idx)
+                perda_val = _perda_batch(dados_val_idx, None)
                 val_loss = float(perda_val)
             else:
                 val_loss = loss_treino
