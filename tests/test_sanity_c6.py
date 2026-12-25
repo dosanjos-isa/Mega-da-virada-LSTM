@@ -174,13 +174,13 @@ def _patch_sanity_fast(monkeypatch, tmp_path: Path, run_one_side_effect):
     monkeypatch.setattr(s6, "carregar_dataset_processado", lambda p: (df, "b" * 64))
     monkeypatch.setattr(s6, "_git_commit", lambda: "a" * 40)
     monkeypatch.setattr(s6, "_run_one", run_one_side_effect)
-    monkeypatch.setattr(s6, "N_REPETICOES", 5)
+    monkeypatch.setattr(s6, "REPS", 5)
     monkeypatch.setattr(s6, "COMBOS_A", [{"nome": "M1_rotulos_permutados", "modelo": "M1", "tipo": "rotulos_permutados", "grupo": "A"}])
     return s6
 
 
 def test_exit_0_quando_sem_falhas(monkeypatch, tmp_path: Path) -> None:
-    s6 = _patch_sanity_fast(monkeypatch, tmp_path, lambda df, combo, rep, sp, sm, se, lp: _fake_rep(rep, vence=False))
+    s6 = _patch_sanity_fast(monkeypatch, tmp_path, lambda df, combo, rep, sp, sm, lp: _fake_rep(rep, vence=False))
     res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
     assert res["status"] == "ok"
     assert res["exit_code"] == 0
@@ -190,7 +190,7 @@ def test_exit_1_falha_real_mas_sintetico_passou(monkeypatch, tmp_path: Path) -> 
     import lstm_virada.sanity_c6 as s6
     calls = {"n": 0}
 
-    def fake_run_one(df, combo, rep, sp, sm, se, log_path):
+    def fake_run_one(df, combo, rep, sp, sm, log_path):
         calls["n"] += 1
         # first 5 calls = real reps for the combo => make them win (fail sanity)
         # subsequent calls = synthetic follow-up => make them lose (pass sanity)
@@ -206,7 +206,7 @@ def test_exit_1_falha_real_mas_sintetico_passou(monkeypatch, tmp_path: Path) -> 
 
 
 def test_exit_2_falha_real_e_sintetico_tambem(monkeypatch, tmp_path: Path) -> None:
-    def fake_run_one(df, combo, rep, sp, sm, se, log_path):
+    def fake_run_one(df, combo, rep, sp, sm, log_path):
         return _fake_rep(rep, vence=True)
     s6 = _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
     res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
@@ -228,7 +228,9 @@ def test_m1v_followup_sintetico_usa_pesos_m1v(monkeypatch, tmp_path: Path) -> No
         captured['pesos_concurso'] = kwargs.get('pesos_concurso')
         captured['called'] = True
         # retorna rápido sem treino real: seta pesos uniformes
-        self._w = np.ones(60, dtype=np.float64) / 60.0
+        w = np.ones(60, dtype=np.float64) / 60.0
+        self._w = w
+        self._log_w = np.log(w)
         return {"loss": [1.0], "val_loss": [1.0], "melhor_epoca": 0}
 
     monkeypatch.setattr(PlackettLuce, "treinar_mle", spy)
