@@ -1239,7 +1239,7 @@ def testar_entradas_aleatorias(
 
 
 
-﻿def mediana_melhor_epoca_m1_walkforward(
+def mediana_melhor_epoca_m1_walkforward(
     ajustes: list[dict[str, Any]],
     *,
     esperado: int = 33,
