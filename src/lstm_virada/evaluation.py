@@ -1239,27 +1239,32 @@ def testar_entradas_aleatorias(
 
 
 
-def mediana_melhor_epoca_m1_walkforward(
+﻿def mediana_melhor_epoca_m1_walkforward(
     ajustes: list[dict[str, Any]],
     *,
     esperado: int = 33,
+    modelo_esperado: str = "M1",
 ) -> int:
-    """C7/E-003: mediana da melhor época (menor perda de validação) dos 33 ajustes do M1.
+    """C7/E-003/E-005: mediana da melhor epoca (menor perda de validacao) dos 33 ajustes.
 
-    Cada ajuste deve conter: modelo='M1' e melhor_epoca (int >= 1).
-    Não usa épocas executadas. Exige exatamente `esperado` ajustes.
+    Cada ajuste deve conter: modelo == modelo_esperado ('M1' ou 'M1-V') e melhor_epoca (int >= 1).
+    Nao usa epocas executadas. Exige exatamente `esperado` ajustes. Nao mistura modelos.
     """
+    if modelo_esperado not in ("M1", "M1-V"):
+        raise EvaluationError(f"modelo_esperado invalido: {modelo_esperado!r}.")
     if len(ajustes) != esperado:
         raise EvaluationError(
-            f"C7 requer exatamente {esperado} ajustes do M1 no walk-forward; recebidos {len(ajustes)}."
+            f"C7 requer exatamente {esperado} ajustes do {modelo_esperado} no walk-forward; recebidos {len(ajustes)}."
         )
     epocas: list[int] = []
     for i, a in enumerate(ajustes):
-        if a.get("modelo") != "M1":
-            raise EvaluationError(f"Ajuste {i}: modelo={a.get('modelo')!r} != 'M1'.")
+        if a.get("modelo") != modelo_esperado:
+            raise EvaluationError(
+                f"Ajuste {i}: modelo={a.get('modelo')!r} != {modelo_esperado!r} (nao misturar modelos)."
+            )
         ep = a.get("melhor_epoca")
         if not isinstance(ep, int) or isinstance(ep, bool) or ep < 1:
-            raise EvaluationError(f"Ajuste {i}: melhor_epoca inválida: {ep!r}.")
+            raise EvaluationError(f"Ajuste {i}: melhor_epoca invalida: {ep!r}.")
         epocas.append(ep)
     return int(math.ceil(float(np.median(np.asarray(epocas, dtype=np.float64)))))
 

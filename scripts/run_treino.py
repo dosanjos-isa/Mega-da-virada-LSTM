@@ -156,8 +156,8 @@ def main() -> int:
     parser.add_argument(
         "--output-dir",
         type=str,
-        default="artifacts/modelos",
-        help="Diretório para salvar modelos treinados",
+        default=None,
+        help="Diretório para salvar modelos treinados (default: artifacts/modelos; sanidade: artifacts/sanidade_c6/<grupo>)",
     )
     parser.add_argument(
         "--resultados-dir",
@@ -202,7 +202,7 @@ def main() -> int:
     # Executar testes de sanidade C6 (E-003)
     if args.testes_sanidade:
         from lstm_virada.sanity_c6 import executar_sanidades_c6
-        out = args.output_dir or f"artifacts/sanidade_c6/{args.grupo or "A"}"
+        out = args.output_dir or f"artifacts/sanidade_c6/{args.grupo or 'A'}"
         only = [x.strip() for x in args.sanidade_combos.split(",") if x.strip()] if args.sanidade_combos else None
         try:
             resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only, grupo=args.grupo)
@@ -308,11 +308,9 @@ def main() -> int:
     print("=" * 60)
     print()
 
-    # Carregar dados (congelados; sem regenerar)
+        # Carregar dados (congelados; sem regenerar)
     dados = carregar_dados()
 
-    # Executar treino walk-forward
-    print(f"Executando walk-forward para {args.modelo}...")
     import subprocess
     _commit = None
     try:
@@ -320,30 +318,10 @@ def main() -> int:
         _commit = _r.stdout.strip() or None if _r.returncode == 0 else None
     except Exception:
         _commit = None
-    resultado_wf = treinar_walkforward_modelo(
-        modelo_nome=args.modelo,
-        dados=dados,
-        epocas=args.epocas,
-        seeds=seeds,
-        window_size=args.window_size,
-        hash_dataset=dados.get("hash_dataset"),
-        commit=_commit,
-    )
 
-    print()
-    print("=" * 60)
-    print("  Resultados do walk-forward")
-    print("=" * 60)
-    print(f"  Modelo:        {resultado_wf.modelo_nome}")
-    print(f"  Variação:      {resultado_wf.variacao}")
-    print(f"  N folds:       {resultado_wf.n_folds}")
-    print(f"  Perda média:   {resultado_wf.perda_media:.6f}")
-    print(f"  Perda desvio:  {resultado_wf.perda_desvio:.6f}")
-    print(f"  Seeds:         {resultado_wf.seeds_usadas}")
-    print("=" * 60)
-    print()
-
-    # Salvar modelos treinados (um por fold/seed)
+    # Resolver saída padrão (auditoria G1)
+    if args.output_dir is None:
+        args.output_dir = "artifacts/modelos"
     output_dir = Path(args.output_dir)
     resultados_dir = Path(args.resultados_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -358,6 +336,30 @@ def main() -> int:
         )
 
     if args.modo == "walk-forward":
+        # Auditoria G1: walk-forward só no modo walk-forward.
+        print(f"Executando walk-forward para {args.modelo}...")
+        resultado_wf = treinar_walkforward_modelo(
+            modelo_nome=args.modelo,
+            dados=dados,
+            epocas=args.epocas,
+            seeds=seeds,
+            window_size=args.window_size,
+            hash_dataset=dados.get("hash_dataset"),
+            commit=_commit,
+        )
+
+        print()
+        print("=" * 60)
+        print("  Resultados do walk-forward")
+        print("=" * 60)
+        print(f"  Modelo:        {resultado_wf.modelo_nome}")
+        print(f"  Variação:      {resultado_wf.variacao}")
+        print(f"  N folds:       {resultado_wf.n_folds}")
+        print(f"  Perda média:   {resultado_wf.perda_media:.6f}")
+        print(f"  Perda desvio:  {resultado_wf.perda_desvio:.6f}")
+        print(f"  Seeds:         {resultado_wf.seeds_usadas}")
+        print("=" * 60)
+        print()
         # C1/E-003: walk-forward não salva modelo final treinado em 1-3074.
         print("Modo walk-forward: artefatos de modelo final NÃO são salvos (C1/E-003).")
     elif args.modo == "teste-a":
@@ -455,6 +457,7 @@ def main() -> int:
             filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
             meta = {
                 "finalidade": "final",
+                "modelo": args.modelo,
                 "ultimo_concurso_treino": int(dados["concursos"].max()),
                 "ultimo_concurso_validacao": None,
                 "seed": seed,
@@ -468,47 +471,48 @@ def main() -> int:
             )
             print(f"  Salvado: {filepath}")
 
-    # Salvar resultados do walk-forward em JSON
-    resultados = {
-        "modelo_nome": resultado_wf.modelo_nome,
-        "variacao": resultado_wf.variacao,
-        "n_folds": resultado_wf.n_folds,
-        "perda_media": resultado_wf.perda_media,
-        "perda_desvio": resultado_wf.perda_desvio,
-        "seeds_usadas": resultado_wf.seeds_usadas,
-        "epocas": args.epocas,
-        "window_size": args.window_size,
-        "hash_dataset": dados["hash_dataset"],
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-        "commit": _commit,
-        "folds": [
-            {
-                "virada_ano": f.virada_ano,
-                "concurso_alvo": f.concurso_alvo,
-                "n_treino": f.n_treino,
-                "n_teste": f.n_teste,
-                "loss": f.loss,
-                "seed": f.seed,
-                "epocas_executadas": f.epocas_executadas,
-                "melhor_epoca": f.melhor_epoca,
-                "ultimo_concurso_treino": f.ultimo_concurso_treino,
-                "ultimo_concurso_validacao": f.ultimo_concurso_validacao,
-                "hash_dataset": f.hash_dataset,
-                "commit": f.commit,
-                "alpha": f.alpha,
-                "n_viradas_treino": f.n_viradas_treino,
-                "participacao_efetiva_viradas": f.participacao_efetiva_viradas,
-                "n_efetivo": f.n_efetivo,
-            }
-            for f in resultado_wf.fold_results
-        ],
-    }
+    # Salvar resultados do walk-forward em JSON (somente no modo walk-forward)
+    if args.modo == "walk-forward":
+        resultados = {
+            "modelo_nome": resultado_wf.modelo_nome,
+            "variacao": resultado_wf.variacao,
+            "n_folds": resultado_wf.n_folds,
+            "perda_media": resultado_wf.perda_media,
+            "perda_desvio": resultado_wf.perda_desvio,
+            "seeds_usadas": resultado_wf.seeds_usadas,
+            "epocas": args.epocas,
+            "window_size": args.window_size,
+            "hash_dataset": dados["hash_dataset"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "commit": _commit,
+            "folds": [
+                {
+                    "virada_ano": f.virada_ano,
+                    "concurso_alvo": f.concurso_alvo,
+                    "n_treino": f.n_treino,
+                    "n_teste": f.n_teste,
+                    "loss": f.loss,
+                    "seed": f.seed,
+                    "epocas_executadas": f.epocas_executadas,
+                    "melhor_epoca": f.melhor_epoca,
+                    "ultimo_concurso_treino": f.ultimo_concurso_treino,
+                    "ultimo_concurso_validacao": f.ultimo_concurso_validacao,
+                    "hash_dataset": f.hash_dataset,
+                    "commit": f.commit,
+                    "alpha": f.alpha,
+                    "n_viradas_treino": f.n_viradas_treino,
+                    "participacao_efetiva_viradas": f.participacao_efetiva_viradas,
+                    "n_efetivo": f.n_efetivo,
+                }
+                for f in resultado_wf.fold_results
+            ],
+        }
 
-    timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    resultados_file = resultados_dir / f"{args.modelo}_{timestamp}.json"
-    with open(resultados_file, "w", encoding="utf-8") as f:
-        json.dump(resultados, f, indent=2, ensure_ascii=False)
-    print(f"Resultados salvos em: {resultados_file}")
+        timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+        resultados_file = resultados_dir / f"{args.modelo}_{timestamp}.json"
+        with open(resultados_file, "w", encoding="utf-8") as f:
+            json.dump(resultados, f, indent=2, ensure_ascii=False)
+        print(f"Resultados salvos em: {resultados_file}")
 
     print()
     print("Treino concluído com sucesso!")

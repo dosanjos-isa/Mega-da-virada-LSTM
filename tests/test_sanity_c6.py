@@ -187,14 +187,13 @@ def test_exit_0_quando_sem_falhas(monkeypatch, tmp_path: Path) -> None:
 
 
 def test_exit_1_falha_real_mas_sintetico_passou(monkeypatch, tmp_path: Path) -> None:
+    # 0 vitórias no follow-up => atenção (exit 1)
     import lstm_virada.sanity_c6 as s6
     calls = {"n": 0}
 
     def fake_run_one(df, combo, rep, sp, sm, log_path):
         calls["n"] += 1
-        # first 5 calls = real reps for the combo => make them win (fail sanity)
-        # subsequent calls = synthetic follow-up => make them lose (pass sanity)
-        vence = calls["n"] <= 5
+        vence = calls["n"] <= 5  # 5 reais vencem; 20 sintéticos perdem
         return _fake_rep(rep, vence=vence)
 
     _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
@@ -202,10 +201,52 @@ def test_exit_1_falha_real_mas_sintetico_passou(monkeypatch, tmp_path: Path) -> 
     assert res["status"] == "atencao"
     assert res["exit_code"] == 1
     assert res["falhas"] == ["M1_rotulos_permutados"]
+    assert res["followup_sintetico_vitorias"]["M1_rotulos_permutados"] == 0
     assert res["followup_sintetico_falhas"] == []
 
 
+def test_exit_1_followup_4_vitorias_limite(monkeypatch, tmp_path: Path) -> None:
+    # Auditoria: 4 vitórias em 20 no follow-up => atenção (exit 1).
+    import lstm_virada.sanity_c6 as s6
+    calls = {"n": 0}
+
+    def fake_run_one(df, combo, rep, sp, sm, log_path):
+        calls["n"] += 1
+        if calls["n"] <= 5:
+            return _fake_rep(rep, vence=True)
+        sint_idx = calls["n"] - 5
+        return _fake_rep(rep, vence=(sint_idx <= 4))
+
+    _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "atencao"
+    assert res["exit_code"] == 1
+    assert res["followup_sintetico_vitorias"]["M1_rotulos_permutados"] == 4
+    assert res["followup_sintetico_falhas"] == []
+
+
+def test_exit_2_followup_5_vitorias_limite(monkeypatch, tmp_path: Path) -> None:
+    # Auditoria: 5 vitórias em 20 no follow-up => vazamento (exit 2).
+    import lstm_virada.sanity_c6 as s6
+    calls = {"n": 0}
+
+    def fake_run_one(df, combo, rep, sp, sm, log_path):
+        calls["n"] += 1
+        if calls["n"] <= 5:
+            return _fake_rep(rep, vence=True)
+        sint_idx = calls["n"] - 5
+        return _fake_rep(rep, vence=(sint_idx <= 5))
+
+    _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "erro_vazamento"
+    assert res["exit_code"] == 2
+    assert res["followup_sintetico_vitorias"]["M1_rotulos_permutados"] == 5
+    assert res["followup_sintetico_falhas"] == ["M1_rotulos_permutados"]
+
+
 def test_exit_2_falha_real_e_sintetico_tambem(monkeypatch, tmp_path: Path) -> None:
+    # 20/20 vitórias no follow-up => vazamento (exit 2)
     def fake_run_one(df, combo, rep, sp, sm, log_path):
         return _fake_rep(rep, vence=True)
     s6 = _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
