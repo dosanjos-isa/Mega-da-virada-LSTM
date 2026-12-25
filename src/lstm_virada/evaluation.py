@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import scipy.stats as stats
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -1235,6 +1236,32 @@ def testar_entradas_aleatorias(
         "sucesso": sucesso,
         "detalhes": detalhes,
     }
+
+
+
+def mediana_melhor_epoca_m1_walkforward(
+    ajustes: list[dict[str, Any]],
+    *,
+    esperado: int = 33,
+) -> int:
+    """C7/E-003: mediana da melhor época (menor perda de validação) dos 33 ajustes do M1.
+
+    Cada ajuste deve conter: modelo='M1' e melhor_epoca (int >= 1).
+    Não usa épocas executadas. Exige exatamente `esperado` ajustes.
+    """
+    if len(ajustes) != esperado:
+        raise EvaluationError(
+            f"C7 requer exatamente {esperado} ajustes do M1 no walk-forward; recebidos {len(ajustes)}."
+        )
+    epocas: list[int] = []
+    for i, a in enumerate(ajustes):
+        if a.get("modelo") != "M1":
+            raise EvaluationError(f"Ajuste {i}: modelo={a.get('modelo')!r} != 'M1'.")
+        ep = a.get("melhor_epoca")
+        if not isinstance(ep, int) or isinstance(ep, bool) or ep < 1:
+            raise EvaluationError(f"Ajuste {i}: melhor_epoca inválida: {ep!r}.")
+        epocas.append(ep)
+    return int(math.ceil(float(np.median(np.asarray(epocas, dtype=np.float64)))))
 
 
 def testar_sentinela_vazamento(

@@ -35,6 +35,7 @@ from lstm_virada.models import (
     PlackettLuce,
     PositionalModel,
     SeqPLModel,
+    resolver_modelo,
 )
 from lstm_virada.splits import WalkForwardSplitter
 
@@ -63,6 +64,11 @@ class ResultadoFold:
     modelo_nome: str
     variacao: str | None = None
     seed: int | None = None
+    melhor_epoca: int | None = None
+    ultimo_concurso_treino: int | None = None
+    ultimo_concurso_validacao: int | None = None
+    hash_dataset: str | None = None
+    commit: str | None = None
 
 
 @dataclass
@@ -335,6 +341,8 @@ def treinar_walkforward_modelo(
     epocas: int = MAX_EPOCHS,
     seeds: list[int] | None = None,
     window_size: int = 20,
+    hash_dataset: str | None = None,
+    commit: str | None = None,
 ) -> ResultadoWalkForward:
     """Executa treino walk-forward por edição da Mega da Virada.
 
@@ -360,9 +368,15 @@ def treinar_walkforward_modelo(
     dezenas = dados["dezenas"]
     is_virada = dados["is_virada"]
 
+    # Resolve aliases explicitamente (M3 -> M5-SET; emenda E-001).
+    try:
+        modelo_efetivo = resolver_modelo(modelo_nome)
+    except ValueError as exc:
+        raise TreinoWalkForwardError(str(exc)) from exc
+
     # Determinar seeds
     if seeds is None:
-        if modelo_nome in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2"):
             seeds = list(range(SEEDS_MODELO_ESTATICO))
         else:
             seeds = list(range(SEEDS_MODELO_NEURAL))
@@ -403,17 +417,20 @@ def treinar_walkforward_modelo(
         is_virada_treino = is_virada[treino_idx]
         concurso_alvo = int(concursos[teste_idx[0]])
 
-        if modelo_nome in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2"):
             # Modelo estático: ajuste por máxima verossimilhança (MLE).
             # A avaliação fora da amostra usa o conjunto de teste do fold
             # (dezenas_teste), NÃO o val_loss interno do treino.
             for seed in seeds:
                 np.random.seed(seed)
-                modelo = PlackettLuce() if modelo_nome == "M1" else FisherModel()
+                modelo = (
+                    PlackettLuce() if modelo_efetivo == "M1" else FisherModel()
+                )
                 # MLE real com TensorFlow: Adam, lr=1e-2, max_epochs=100,
                 # early stopping paciência 10, validação cronológica 10%.
+                dados_treino = [tuple(int(d) for d in row) for row in dezenas_treino]
                 historico = modelo.treinar_mle(
-                    dados=[tuple(int(d) for d in row) for row in dezenas_treino],
+                    dados=dados_treino,
                     epocas=MAX_EPOCHS,
                     taxa_aprendizado=1e-2,
                     paciencia=EARLY_STOPPING_PACIENCIA,
@@ -422,6 +439,15 @@ def treinar_walkforward_modelo(
                     verbose=0,
                 )
                 epocas_executadas = len(historico["loss"])
+                # C2/C7: melhor época = menor perda de validação (não "épocas executadas")
+                val_loss = historico.get("val_loss") or []
+                melhor_epoca = int(np.argmin(val_loss)) + 1 if len(val_loss) > 0 else None
+                n_total = len(dados_treino)
+                n_val = max(1, int(n_total * VALIDACAO_FRAÇÃO))
+                n_tr = n_total - n_val
+                concursos_ord = np.asarray(concursos_treino)
+                ultimo_treino = int(concursos_ord[n_tr - 1]) if n_tr > 0 else None
+                ultimo_val = int(concursos_ord[-1]) if n_total > 0 else None
 
                 # AVALIAÇÃO FORA DA AMOSTRA: NLL no conjunto de teste do fold.
                 nll = 0.0
@@ -441,6 +467,11 @@ def treinar_walkforward_modelo(
                         modelo_nome=modelo_nome,
                         variacao=None,
                         seed=seed,
+                        melhor_epoca=melhor_epoca,
+                        ultimo_concurso_treino=ultimo_treino,
+                        ultimo_concurso_validacao=ultimo_val,
+                        hash_dataset=hash_dataset,
+                        commit=commit,
                     )
                 )
         else:
@@ -489,11 +520,11 @@ def treinar_walkforward_modelo(
             for seed in seeds:
                 np.random.seed(seed)
 
-                # Criar modelo baseado no nome
-                if modelo_nome in ("M3", "M5-SET", "M5-CCE"):
+                # Criar modelo baseado no nome efetivo (M3 já resolvido para M5-SET)
+                if modelo_efetivo in ("M5-SET", "M5-CCE"):
                     variante = (
                         VARIANTE_SET
-                        if modelo_nome in ("M3", "M5-SET")
+                        if modelo_efetivo == "M5-SET"
                         else VARIANTE_CCE
                     )
                     modelo = LSTMSeisCabecas(
@@ -533,7 +564,7 @@ def treinar_walkforward_modelo(
                             janela_x_static=x_static_alvo,
                         )
                     nll_medio = nll / n_teste if n_teste > 0 else 0.0
-                elif modelo_nome == "M4":
+                elif modelo_efetivo == "M4":
                     modelo = SeqPLModel(
                         num_classes=NUM_CLASSES,
                         num_dezenas_jogo=NUM_DEZENAS_JOGO,
@@ -614,7 +645,14 @@ def _treinar_m3_empirico(
     modelo: PositionalModel,
     dezenas_treino: np.ndarray,
 ) -> None:
-    """Estima distribuições positionais empíricas dos dados de treino."""
+    """Estima distribuições positionais empíricas dos dados de treino.
+
+    ATENÇÃO: esta função NÃO faz parte do protocolo oficial. Desde a emenda
+    E-001, "M3" resolve para M5-SET (produto posicional neural). O modelo
+    empírico com suavização Laplace κ=1 é exatamente o baseline B2a; mantê-lo
+    como "M3" tornaria a hipótese S1 degenerada (Δ_t ≡ 0). A função permanece
+    apenas para compatibilidade com scripts históricos.
+    """
     n = len(dezenas_treino)
     k = modelo._k
     N = modelo._N

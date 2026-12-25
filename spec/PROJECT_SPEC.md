@@ -1130,7 +1130,7 @@ O pré-registro estatístico foi incorporado a este documento (seções 15, 16, 
 
 ### Emenda E-003 — Decisões operacionais C1/C2/C6/C7 (2026-12-25)
 
-**Decisão (C1 — artefatos Teste A / modos):** separar três modos: `walk-forward`, `teste-a`, `final`. Artefatos do Teste A: treino 1–2470, validação 2471–2772 (300 regulares, apenas early stopping), teste 2773–3074; sem retreino após seleção; pesos congelados no teste; janela de entrada pode usar concursos anteriores ao alvo, nunca o próprio alvo ou posteriores. Baselines ajustados só com dados anteriores a 2773 (corte informado). `walk-forward` deixa de salvar modelo treinado com 1–3074. Todo artefato grava: finalidade, último concurso de treino e de validação, seed, época escolhida, hash do dataset e commit. `run_teste_a.py` recusa artefato sem esses campos ou que tenha usado concurso >= 2773 em treino/validação. Treinar artefatos para todos os modelos exigidos por H1 e S1–S5.
+**Decisão (C1 — artefatos Teste A / modos) [corrigida por decisão do responsável, Opção B]:** a §14.2 prevalece (pré-registro). A redação anterior desta emenda ("sem retreino depois") contrariava o pré-registro e fica registrada como erro corrigido. Separar três modos: `walk-forward`, `teste-a`, `final`. Para cada modelo e seed no Teste A: (1) **Seleção** — treino 1–2470, validação 2471–2772 (300 regulares, early stopping), guardar a melhor época; (2) **Ajuste de referência** — do zero, mesma seed, treino 1–2772, com esse número de épocas, **sem validação e sem early stopping**. Só o ajuste de referência vai para o Teste A. Pesos congelados no teste; janela de entrada pode usar concursos anteriores ao alvo, nunca o próprio alvo ou posteriores. Baselines ajustados só com dados anteriores a 2773 (corte informado). `walk-forward` deixa de salvar modelo treinado com 1–3074. Todo artefato grava: finalidade, último concurso de treino e de validação, seed, época escolhida (seleção) e épocas do ajuste de referência, hash do dataset e commit; o sidecar registra as duas fases. `run_teste_a.py` recusa artefato sem esses campos ou que tenha usado concurso >= 2773 em treino/validação. Treinar artefatos para todos os modelos exigidos por H1 e S1–S5.
 
 **Decisão (C2 — agregação de seeds):** por concurso, média dos log-scores de todas as seeds pré-registradas; um valor por concurso e modelo (300 pares). Nunca tratar seeds como amostras independentes. Mesma regra no walk-forward, por Virada (11 valores). Desvio entre seeds é apenas descritivo. Falta de uma seed = erro. A CLI do Teste A aceita vários artefatos por modelo.
 
@@ -1139,6 +1139,14 @@ O pré-registro estatístico foi incorporado a este documento (seções 15, 16, 
 **Decisão (C7 — treino final/prospectivo 2026):** M1, concursos 1–3074, sem validação e sem early stopping. Épocas = mediana da melhor época (menor perda de validação) dos 33 ajustes do M1 no walk-forward, arredondada para cima (não usar "épocas executadas"). Seed do modelo 0. Seed da geração 42. K=10. Uma única geração.
 
 **Impacto:** decisões operacionais sem alterar dados brutos, recorte do Teste A, hipóteses, alfa, efeito mínimo ou modelo primário.
+
+### Emenda E-004 — Plano B de prazo (prospectivo M1 antes do veredito) (2026-12-25)
+
+**Decisão:** por prazo (31/12/2026), o prospectivo 2026 pode ser congelado antes do veredito completo. O M1 permanece primário (ADR-002). O veredito/Teste A completo permanece bloqueado até todos os modelos exigidos por H1 e S1–S5 estarem prontos, inclusive M4 (pode sair depois de 31/12).
+
+**Condições para executar o Plano B (somente M1):** sanidades com exit 0; 33 ajustes do M1 no walk-forward completos; código commitado; hash do dataset conferido (`d040c0d0...`). Então: treino final do M1 conforme C7/E-003; uma única geração `K=10`, `seed=42`, `diversidade=4`; conferir jogos/metadados; calcular SHA-256 do JSON; commitar; registrar os 10 jogos, hash e horário. Os resultados do M1 no walk-forward não mudam essa decisão.
+
+**Impacto:** não altera hipóteses, recortes, alfa, efeito mínimo, modelo primário nem a exigência de M4 para veredito completo.
 
 ---
 

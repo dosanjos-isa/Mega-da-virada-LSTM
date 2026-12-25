@@ -167,6 +167,57 @@ def test_executar_recusa_artefato_sem_metadados(tmp_path: Path) -> None:
         _carregar_modelo("M1", str(artefato), 20)
 
 
+def test_recusa_metadados_treino_casos_c1(tmp_path: Path) -> None:
+    # C1/E-003: recusar campo ausente, >=2773 treino/val, finalidade errada, hash/seed inválidos.
+    import pytest
+    from lstm_virada.artifacts import validar_metadados_treino
+
+    base = {
+        "finalidade": "teste-a",
+        "ultimo_concurso_treino": 2470,
+        "ultimo_concurso_validacao": 2772,
+        "seed": 0,
+        "epoca_escolhida": 10,
+        "hash_dataset": "d" * 64,
+        "commit": "a" * 40,
+    }
+    assert validar_metadados_treino(base, finalidade_esperada="teste-a")["valido"] is True
+
+    sem_campo = dict(base)
+    del sem_campo["seed"]
+    assert validar_metadados_treino(sem_campo, finalidade_esperada="teste-a")["valido"] is False
+
+    vazamento_treino = dict(base, ultimo_concurso_treino=2773)
+    r = validar_metadados_treino(vazamento_treino, finalidade_esperada="teste-a")
+    assert r["valido"] is False and any(">= 2773" in e for e in r["erros"])
+
+    vazamento_val = dict(base, ultimo_concurso_validacao=2773)
+    r = validar_metadados_treino(vazamento_val, finalidade_esperada="teste-a")
+    assert r["valido"] is False and any(">= 2773" in e for e in r["erros"])
+
+    finalidade_errada = dict(base, finalidade="walk-forward")
+    assert validar_metadados_treino(finalidade_errada, finalidade_esperada="teste-a")["valido"] is False
+
+    hash_ruim = dict(base, hash_dataset="abc")
+    assert validar_metadados_treino(hash_ruim, finalidade_esperada="teste-a")["valido"] is False
+
+    seed_ruim = dict(base, seed="0")
+    assert validar_metadados_treino(seed_ruim, finalidade_esperada="teste-a")["valido"] is False
+
+def test_recusa_seeds_pre_registradas_c2() -> None:
+    import pytest
+    from scripts.run_teste_a import validar_seeds_pre_registradas
+    from lstm_virada.evaluation import EvaluationError
+
+    validar_seeds_pre_registradas("M1", [0, 1, 2])  # ok (spec §13.1)
+    with pytest.raises(EvaluationError, match="faltantes"):
+        validar_seeds_pre_registradas("M3", [0, 1, 2])
+    with pytest.raises(EvaluationError, match="repetida"):
+        validar_seeds_pre_registradas("M1", [0, 0])
+    with pytest.raises(EvaluationError, match="fora da lista"):
+        validar_seeds_pre_registradas("M2", [0, 1, 2, 99])
+
+
 def test_avaliar_grava_relatorio_descritivo(tmp_path: Path) -> None:
     resultado = _resultado_json_minimo(tmp_path)
     saida = tmp_path / "relatorio.json"

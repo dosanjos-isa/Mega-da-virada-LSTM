@@ -176,6 +176,8 @@ def main() -> int:
         action="store_true",
         help="Executar os 5 testes de sanidade em conjunto",
     )
+    parser.add_argument("--sanidade-max-reps", type=int, default=None, help="(Teste) limitar repetições por combo C6.")
+    parser.add_argument("--sanidade-combos", type=str, default=None, help="(Teste) combos C6 separados por vírgula.")
     parser.add_argument(
         "--teste-sanidade",
         type=str,
@@ -196,12 +198,14 @@ def main() -> int:
     if not args.testes_sanidade and not args.teste_sanidade:
         verificar_ambiente()
 
-    # Executar testes de sanidade (conjunto ou individual)
-    if args.teste_sanidade or args.testes_sanidade:
-        print("sanidades não implementadas (E-003)", file=sys.stderr)
-        return 3
-    if False:  # placeholder para manter fluxo; C6 pendente
-        pass
+    # Executar testes de sanidade C6 (E-003)
+    if args.testes_sanidade:
+        from lstm_virada.sanity_c6 import executar_sanidades_c6
+        out = args.output_dir or "artifacts/sanidade_c6"
+        only = [x.strip() for x in args.sanidade_combos.split(",") if x.strip()] if args.sanidade_combos else None
+        resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only)
+        return int(resultado.get("exit_code", 2))
+    # testes individuais legados (sentinela etc.) seguem abaixo
     if args.teste_sanidade:
 
         resultado = executar_teste_sanidade_individual(args.teste_sanidade)
@@ -304,12 +308,21 @@ def main() -> int:
 
     # Executar treino walk-forward
     print(f"Executando walk-forward para {args.modelo}...")
+    import subprocess
+    _commit = None
+    try:
+        _r = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=False)
+        _commit = _r.stdout.strip() or None if _r.returncode == 0 else None
+    except Exception:
+        _commit = None
     resultado_wf = treinar_walkforward_modelo(
         modelo_nome=args.modelo,
         dados=dados,
         epocas=args.epocas,
         seeds=seeds,
         window_size=args.window_size,
+        hash_dataset=dados.get("hash_dataset"),
+        commit=_commit,
     )
 
     print()
@@ -409,6 +422,7 @@ def main() -> int:
         "window_size": args.window_size,
         "hash_dataset": dados["hash_dataset"],
         "timestamp": datetime.now(timezone.utc).isoformat(),
+        "commit": _commit,
         "folds": [
             {
                 "virada_ano": f.virada_ano,
@@ -418,6 +432,11 @@ def main() -> int:
                 "loss": f.loss,
                 "seed": f.seed,
                 "epocas_executadas": f.epocas_executadas,
+                "melhor_epoca": f.melhor_epoca,
+                "ultimo_concurso_treino": f.ultimo_concurso_treino,
+                "ultimo_concurso_validacao": f.ultimo_concurso_validacao,
+                "hash_dataset": f.hash_dataset,
+                "commit": f.commit,
             }
             for f in resultado_wf.fold_results
         ],

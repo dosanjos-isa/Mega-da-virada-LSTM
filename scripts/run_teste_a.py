@@ -157,7 +157,7 @@ def parse_comparacao(comparacao: str) -> tuple[str, str]:
     return _canonico(modelo), _canonico(baseline)
 
 
-def _carregar_modelo(nome: str, caminho: str, window_size: int):
+def _carregar_modelo(nome: str, caminho: str, window_size: int, *, df_baseline=None):
     """Carrega um artefato treinado ou ajusta um baseline (``auto``)."""
     # C1/E-003: para artefatos de arquivo, exigir metadados de treino.
     if str(caminho).strip().lower() != "auto":
@@ -168,29 +168,27 @@ def _carregar_modelo(nome: str, caminho: str, window_size: int):
                 "Recusado (C1/E-003)."
             )
         import json as _json
-        meta = _json.loads(pmeta.read_text(encoding='utf-8'))
+        meta = _json.loads(pmeta.read_text(encoding="utf-8"))
         from lstm_virada.artifacts import validar_metadados_treino
         v = validar_metadados_treino(meta, finalidade_esperada="teste-a")
-        if not v.get('valido'):
+        if not v.get("valido"):
             raise EvaluationError(f"Metadados inválidos para {nome}: {v.get('erros')}")
-
-    import numpy as np
+        import run_generation
+        return run_generation._carregar_modelo_treinado(nome, caminho, window_size), meta
 
     import run_generation
 
-    if caminho.lower() == "auto":
-        if nome.startswith("M"):
-            raise EvaluationError(
-                f"{nome} exige um artefato treinado (--modelo {nome}=<caminho>)."
-            )
-        df, _hash = run_generation.carregar_dados(
+    if nome.startswith("M"):
+        raise EvaluationError(
+            f"{nome} exige um artefato treinado (--modelo {nome}=<caminho>)."
+        )
+    if df_baseline is None:
+        df_baseline, _hash = run_generation.carregar_dados(
             str(Path("data/raw/megasena-download-resultados.csv")),
             str(Path("data/raw/mega_da_virada.csv")),
         )
-        modelo, _concurso = run_generation._ajustar_baseline(nome, df)
-        return modelo
-
-    return run_generation._carregar_modelo_treinado(nome, caminho, window_size)
+    modelo, concurso_corte = run_generation._ajustar_baseline(nome, df_baseline)
+    return modelo, {"finalidade": "teste-a-baseline", "ultimo_concurso_treino": int(concurso_corte), "corte": int(concurso_corte)}
 
 
 def _versao_pacote() -> str | None:
@@ -248,45 +246,131 @@ def _executar_preparar(args: argparse.Namespace) -> int:
     return 0
 
 
+# Spec §13.1: M1/M2 usam 3 seeds; neurais usam 10.
+SEEDS_PRE_REGISTRADAS = {
+    "M1": {0, 1, 2},
+    "M2": {0, 1, 2},
+    "M3": set(range(10)),
+    "M4": set(range(10)),
+    "M5-SET": set(range(10)),  # alias de M3 (E-001); não treinar/contar duas vezes
+    "M5-CCE": set(range(10)),
+}
+
+
+def validar_seeds_pre_registradas(nome: str, seeds_vistas: list[int]) -> None:
+    """C2: faltante/repetida/fora da lista pré-registrada = erro."""
+    if len(seeds_vistas) != len(set(seeds_vistas)):
+        raise EvaluationError(f"{nome}: seed repetida na lista de artefatos (C2/E-003): {seeds_vistas}")
+    esperadas = SEEDS_PRE_REGISTRADAS.get(nome)
+    if esperadas is None:
+        return
+    faltantes = sorted(esperadas - set(seeds_vistas))
+    extras = sorted(set(seeds_vistas) - esperadas)
+    if faltantes:
+        raise EvaluationError(f"{nome}: seeds pré-registradas faltantes (C2/E-003): {faltantes}")
+    if extras:
+        raise EvaluationError(f"{nome}: seeds fora da lista pré-registrada (C2/E-003): {extras}")
+
+
 def _executar_executar(args: argparse.Namespace) -> int:
     from lstm_virada.models import resolver_modelo
+    import numpy as np
 
     if not args.modelo:
         raise EvaluationError("Informe ao menos um --modelo NOME=CAMINHO.")
 
-    # Valida as especificações antes de carregar plano/dados (falha rápida).
+    # C2: aceita vários artefatos por modelo (mesmo nome repetido).
     especificacoes: list[tuple[str, str]] = []
-    vistos: set[str] = set()
+    contagem: dict[str, int] = {}
     for especificacao in args.modelo:
         nome, caminho = parse_especificacao(especificacao)
-        if nome in vistos:
-            raise EvaluationError(f"Modelo repetido: {nome}.")
         if nome in MODELOS_PONTUAIS:
             raise EvaluationError(
-                f"{nome} é pontual e não entra nesta execução de log-score "
-                "(spec §15.3)."
+                f"{nome} é pontual e não entra nesta execução de log-score (spec §15.3)."
             )
         efetivo = resolver_modelo(nome) if nome.startswith("M") else nome
         if efetivo in _MODELOS_NEURAIS and caminho.lower() == "auto":
             raise EvaluationError(f"{nome} exige artefato treinado, não 'auto'.")
-        vistos.add(nome)
+        contagem[nome] = contagem.get(nome, 0) + 1
         especificacoes.append((nome, caminho))
 
     plano = carregar_plano(args.plano)
     df = _carregar_dataset(Path(args.dataset))
+    # C1: baseline ajustado só com dados anteriores a 2773 (início do teste).
+    df_baseline = df[df["concurso"].astype(int) < int(plano.inicio_teste)].copy()
 
-    modelos: dict[str, object] = {}
-    hashes: dict[str, str | None] = {}
+    modelos_por_nome: dict[str, list[object]] = {}
+    hashes_por_nome: dict[str, list[str | None]] = {}
+    meta_por_nome: dict[str, list[dict]] = {}
     for nome, caminho in especificacoes:
-        modelos[nome] = _carregar_modelo(nome, caminho, plano.window_size)
-        hashes[nome] = None if caminho.lower() == "auto" else hash_arquivo(caminho)
-        print(
-            f"Modelo {nome} pronto "
-            f"({'baseline' if caminho.lower() == 'auto' else 'artefato'})."
+        modelo, meta = _carregar_modelo(nome, caminho, plano.window_size, df_baseline=df_baseline)
+        if str(caminho).lower() != "auto":
+            hd = (meta or {}).get("hash_dataset")
+            if hd and plano.dataset_hash and hd != plano.dataset_hash:
+                raise EvaluationError(
+                    f"{nome}: hash_dataset do artefato ({hd[:16]}...) difere do plano ({plano.dataset_hash[:16]}...)."
+                )
+        modelos_por_nome.setdefault(nome, []).append(modelo)
+        hashes_por_nome.setdefault(nome, []).append(None if caminho.lower() == "auto" else hash_arquivo(caminho))
+        meta_por_nome.setdefault(nome, []).append(meta if isinstance(meta, dict) else {})
+        print(f"Modelo {nome} pronto ({'baseline' if caminho.lower() == 'auto' else 'artefato'}).")
+
+    # C2: validação de seeds (faltante/repetida/fora da lista pré-registrada = erro)
+    for nome, metas in meta_por_nome.items():
+        caminhos_nome = [c for n, c in especificacoes if n == nome]
+        if all(str(c).lower() == "auto" for c in caminhos_nome):
+            continue
+        seeds_vistas: list[int] = []
+        for m in metas:
+            if "seed" not in m:
+                raise EvaluationError(f"{nome}: metadado 'seed' ausente (C2/E-003).")
+            seeds_vistas.append(int(m["seed"]))
+        validar_seeds_pre_registradas(nome, seeds_vistas)
+
+    # C2: média por concurso entre artefatos/seeds do mesmo modelo (300 pares).
+    from lstm_virada.evaluation import AvaliacaoModelo, ResultadoTesteA, _janelas_do_teste, log_p_conjuntos, acertos_do_modelo_pontual
+
+    concursos = list(plano.concursos_teste)
+    df_ordenado = df.sort_values("concurso").reset_index(drop=True)
+    linhas = df_ordenado.set_index("concurso").loc[concursos]
+    dezenas_teste = linhas[[f"d{i}" for i in range(1, 7)]].to_numpy(dtype=np.int32)
+    janela = None
+    avaliacoes: dict[str, AvaliacaoModelo] = {}
+    for nome, modelos in modelos_por_nome.items():
+        if nome in MODELOS_FORA_DA_COMPARACAO_PRINCIPAL:
+            raise EvaluationError(f"{nome} é pseudo-likelihood e não entra na comparação principal (spec §15.3).")
+        if nome in MODELOS_PONTUAIS:
+            if len(modelos) != 1:
+                raise EvaluationError(f"{nome}: modelo pontual não suporta múltiplos artefatos.")
+            acertos = acertos_do_modelo_pontual(modelos[0], nome, dezenas_teste, concursos)
+            avaliacoes[nome] = AvaliacaoModelo(nome=nome, tipo="pontual", artefato_hash=hashes_por_nome[nome][0], acertos=tuple(int(v) for v in acertos))
+            continue
+        efetivo = resolver_modelo(nome) if nome.startswith("M") else nome
+        if efetivo in _MODELOS_NEURAIS and janela is None:
+            janela = _janelas_do_teste(df_ordenado, concursos, plano.window_size)
+        matrizes = []
+        for modelo in modelos:
+            log_p = np.asarray(log_p_conjuntos(modelo, nome, dezenas_teste, janela), dtype=np.float64)
+            matrizes.append(log_p)
+        media = np.mean(np.stack(matrizes, axis=0), axis=0)
+        avaliacoes[nome] = AvaliacaoModelo(
+            nome=nome,
+            tipo="probabilistico",
+            artefato_hash=None if len(modelos) > 1 else hashes_por_nome[nome][0],
+            log_p=tuple(float(v) for v in media),
         )
 
-    resultado = executar_teste_a(df, plano, modelos, hashes=hashes)
+    resultado = ResultadoTesteA(plano=plano, modelos=avaliacoes)
     caminho_saida = salvar_resultado(resultado, args.saida)
+    # C1: registrar corte de baselines / metadados de execução
+    meta_exec = {
+        "corte_baseline_ate_concurso": int(plano.inicio_teste - 1),
+        "dataset_hash": plano.dataset_hash,
+        "modelos": {nome: metas for nome, metas in meta_por_nome.items()},
+    }
+    Path(str(caminho_saida) + ".meta.json").write_text(
+        json.dumps(meta_exec, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
     print(f"Resultado salvo: {caminho_saida}")
     print(f"  n={plano.n_teste} concursos de teste; modelos: {sorted(resultado.modelos)}")
     return 0
