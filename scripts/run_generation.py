@@ -1,9 +1,14 @@
 """Script de execução de geração de jogos.
 
 Uso:
-    python scripts/run_generation.py --modelo M1 --K 10 --seed 42 --diversidade 4
-    python scripts/run_generation.py --modelo B0 --K 20 --seed 42 --diversidade 3
-    python scripts/run_generation.py --modelo M5 --epocas 100 --seeds 10 --K 10 --seed 42
+    python scripts/run_generation.py --modelo M1 --artefato-modelo artifacts/...json
+    python scripts/run_generation.py --modelo B2a --K 10 --seed 42
+    python scripts/run_generation.py --modelo M5-SET --artefato-modelo modelo.keras \\
+        --window-size 20 --temperatura 1.0
+
+Modelos neurais (M3, M4, M5-SET, M5-CCE) exigem um artefato treinado; este
+script não cria pesos não treinados. Baselines (B0-B3) são ajustados a partir
+do histórico processado.
 
 Este script deve ser executado dentro do ambiente de treino (.venv-treino).
 """
@@ -16,87 +21,52 @@ from pathlib import Path
 
 import numpy as np
 
-# Adiciona src ao path
-import sys as _sys
-from pathlib import Path as _Path
+_SRC_DIR = Path(__file__).resolve().parent.parent / "src"
+if str(_SRC_DIR) not in sys.path:
+    sys.path.insert(0, str(_SRC_DIR))
 
-_SRC_DIR = _Path(__file__).resolve().parent.parent / "src"
-if str(_SRC_DIR) not in _sys.path:
-    _sys.path.insert(0, str(_SRC_DIR))
-
-from lstm_virada.data import (
-    load_megasena_raw,
-    load_virada_raw,
-    reconcile_virada_contests,
-    unify_series,
-    validate_dataset_quality,
-    compute_sha256,
+from lstm_virada.baselines import (
+    B1MaisFrequentes,
+    B2aProdutoPosicional,
+    B2bPLFrequenciaEmpirica,
+    B3ConcursoAnterior,
 )
-from lstm_virada.encoding import (
-    DEZENA_COLS,
-    FEATURES_PER_DRAW,
-    create_temporal_windows,
-)
+from lstm_virada.data import DEZENA_COLS, carregar_dataset_processado
+from lstm_virada.encoding import extract_latest_inference_window
 from lstm_virada.generation import (
-    Generator,
+    MODELOS_GERACAO,
+    GenerationError,
     generate_from_model,
     save_generation,
 )
 from lstm_virada.models import (
-    PlackettLuce,
-    FisherModel,
-    PositionalModel,
-    SeqPLModel,
-    LSTMSeisCabecas,
-    VARIANTE_SET,
     VARIANTE_CCE,
+    VARIANTE_SET,
+    FisherModel,
+    LSTMSeisCabecas,
+    PlackettLuce,
+    SeqPLModel,
+    resolver_modelo,
 )
 
 DEFAULT_K: int = 10
 DEFAULT_MAX_SHARED: int = 4
 DEFAULT_SEED: int = 42
 DEFAULT_WINDOW_SIZE: int = 20
+WINDOW_SIZES: tuple[int, ...] = (10, 20, 40)
+
+_MODELOS_NEURAIS: tuple[str, ...] = ("M4", "M5-SET", "M5-CCE")
+_MODELOS_TREINADOS: tuple[str, ...] = ("M1", "M2", "M3", "M4", "M5-SET", "M5-CCE")
 
 
-def carregar_dados(
-    raw_megasena_path: str,
-    raw_virada_path: str,
-) -> tuple:
-    """Carrega e prepara os dados para geração."""
-    from pathlib import Path
-
-    df, hash_dataset, manifest = run_pipeline(
-        Path(raw_megasena_path),
-        Path(raw_virada_path),
-        Path("data/processed/dataset_megasena_virada_processed.csv"),
-    )
-
-    return df, hash_dataset
-
-
-def run_pipeline(raw_megasena_path, raw_virada_path, processed_output_path):
-    """Wrapper para run_pipeline do data.py."""
-    from lstm_virada.data import run_pipeline as _run_pipeline
-    return _run_pipeline(
-        Path(raw_megasena_path),
-        Path(raw_virada_path),
-        Path(processed_output_path),
-    )
-
-
-def construir_janela_atual(df, window_size: int = 20):
-    """Constrói janela a partir dos últimos W concursos."""
-    from lstm_virada.encoding import extract_latest_inference_window
-    return extract_latest_inference_window(df, window_size=window_size, alvo_virada=1)
-
-
-def main():
+def construir_parser() -> argparse.ArgumentParser:
+    """Constrói o parser do CLI (exposto para testes)."""
     parser = argparse.ArgumentParser(
         description="Geração de jogos da Mega da Virada"
     )
     parser.add_argument(
         "--modelo",
-        choices=["M0", "M1", "M2", "M3", "M4", "M5-SET", "M5-CCE", "B0", "B1", "B2a", "B2b", "B3"],
+        choices=list(MODELOS_GERACAO),
         default="M0",
         help="Modelo a usar para geração (padrão: M0 - uniforme)",
     )
@@ -117,6 +87,13 @@ def main():
         type=int,
         default=DEFAULT_MAX_SHARED,
         help="Máximo de dezenas compartilhadas entre jogos (padrão: 4)",
+    )
+    parser.add_argument(
+        "--window-size",
+        type=int,
+        choices=list(WINDOW_SIZES),
+        default=DEFAULT_WINDOW_SIZE,
+        help="Tamanho da janela de inferência para modelos neurais (padrão: 20)",
     )
     parser.add_argument(
         "--raw-megasena",
@@ -158,131 +135,145 @@ def main():
         "--temperatura",
         type=float,
         default=1.0,
-        help="Temperatura para amostragem (padrão: 1.0)",
+        help="Temperatura de amostragem (padrão: 1.0)",
     )
-
     parser.add_argument(
         "--artefato-modelo",
         type=str,
         default=None,
-        help="Caminho para arquivo de artefato do modelo treinado (opcional)",
+        help=(
+            "Caminho do artefato treinado. Obrigatório para M1-M5 "
+            "(.json para M1/M2, .keras para M3/M4/M5)."
+        ),
+    )
+    return parser
+
+
+def carregar_dados(raw_megasena_path: str, raw_virada_path: str):
+    """Carrega o dataset processado congelado (sem regenerar)."""
+    processed_path = Path("data/processed/dataset_megasena_virada_processed.csv")
+    df, hash_dataset = carregar_dataset_processado(processed_path)
+    return df, hash_dataset
+
+
+def _construir_janela(df, window_size: int):
+    return extract_latest_inference_window(
+        df, window_size=window_size, alvo_virada=1
     )
 
-    args = parser.parse_args()
 
-    # Carrega dados
+def _carregar_modelo_treinado(
+    modelo: str, artefato: str, window_size: int
+):
+    """Carrega o modelo efetivo a partir de um artefato treinado."""
+    caminho = Path(artefato)
+    if not caminho.exists():
+        raise GenerationError(
+            f"Artefato do modelo não encontrado: {caminho}"
+        )
+
+    efetivo = resolver_modelo(modelo)
+
+    if efetivo == "M1":
+        return PlackettLuce.load(str(caminho))
+    if efetivo == "M2":
+        return FisherModel.load(str(caminho))
+
+    if efetivo == "M4":
+        modelo_obj = SeqPLModel(window_size=window_size)
+        modelo_obj._obter_ou_construir_rede().load_weights(str(caminho))
+        return modelo_obj
+
+    if efetivo in ("M5-SET", "M5-CCE"):
+        variante = VARIANTE_SET if efetivo == "M5-SET" else VARIANTE_CCE
+        modelo_obj = LSTMSeisCabecas(
+            variante=variante, window_size=window_size
+        )
+        modelo_obj._obter_ou_construir_rede().load_weights(str(caminho))
+        return modelo_obj
+
+    raise GenerationError(
+        f"Modelo {modelo} não exige artefato treinado."
+    )
+
+
+def _ajustar_baseline(modelo: str, df):
+    """Ajusta o baseline a partir do histórico processado."""
+    dezenas = df[list(DEZENA_COLS)].to_numpy(dtype=np.int32)
+    concursos = df["concurso"].to_numpy(dtype=np.int64)
+
+    if modelo == "B0":
+        return None, None
+    if modelo == "B1":
+        b1 = B1MaisFrequentes()
+        b1.ajustar(dezenas)
+        return b1, None
+    if modelo == "B2a":
+        b2a = B2aProdutoPosicional()
+        b2a.ajustar(dezenas)
+        return b2a, None
+    if modelo == "B2b":
+        b2b = B2bPLFrequenciaEmpirica()
+        b2b.ajustar(dezenas)
+        return b2b, None
+    if modelo == "B3":
+        b3 = B3ConcursoAnterior()
+        b3.ajustar(concursos, dezenas)
+        return b3, int(concursos.max()) + 1
+
+    raise GenerationError(f"Baseline não suportado: {modelo}")
+
+
+def main() -> int:
+    args = construir_parser().parse_args()
+
+    if args.modelo in _MODELOS_TREINADOS and not args.artefato_modelo:
+        raise GenerationError(
+            f"O modelo {args.modelo} exige --artefato-modelo de um treino "
+            "concluído. Geração com pesos não treinados não é permitida."
+        )
+    if args.modelo not in _MODELOS_TREINADOS and args.artefato_modelo:
+        raise GenerationError(
+            f"--artefato-modelo não se aplica ao baseline {args.modelo}."
+        )
+
     print("Carregando dados...")
     df, hash_dataset = carregar_dados(args.raw_megasena, args.raw_virada)
     print(f"Dataset carregado: {len(df)} concursos, hash: {hash_dataset[:16]}...")
 
-    # Constrói janela atual para inferência
-    janela = construir_janela_atual(df, window_size=DEFAULT_WINDOW_SIZE)
-    print(f"Janela construída: shape {janela['x_seq'].shape}")
+    if df.empty:
+        raise GenerationError("Dataset processado está vazio.")
 
-    # Instancia ou carrega modelo
     modelo = None
-    janela_inferencia = None
+    janela = None
+    concurso_alvo = None
 
-    if args.modelo in ("M1", "M2", "M3", "M4", "M5-SET", "M5-CCE"):
-        if args.artefato_modelo:
-            # Carregar modelo treinado de artefato
-            print(f"Carregando modelo de artefato: {args.artefato_modelo}")
-            if args.modelo in ("M1",):
-                from lstm_virada.models import PlackettLuce
-                modelo = PlackettLuce.load(args.artefato_modelo)
-            elif args.modelo in ("M2",):
-                from lstm_virada.models import FisherModel
-                modelo = FisherModel.load(args.artefato_modelo)
-            elif args.modelo in ("M3",):
-                from lstm_virada.models import PositionalModel
-                modelo = PositionalModel.load(args.artefato_modelo)
-            elif args.modelo in ("M4",):
-                from lstm_virada.models import SeqPLModel
-                modelo = SeqPLModel(
-                    num_classes=60,
-                    num_dezenas_jogo=6,
-                    window_size=DEFAULT_WINDOW_SIZE,
-                )
-                # Carregar pesos da rede neural
-                modelo._obter_ou_construir_rede().load_weights(args.artefato_modelo)
-            elif args.modelo in ("M5-SET", "M5-CCE"):
-                from lstm_virada.models import LSTMSeisCabecas
-                variante = (
-                    VARIANTE_SET if args.modelo == "M5-SET" else VARIANTE_CCE
-                )
-                modelo = LSTMSeisCabecas(
-                    variante=variante,
-                    num_classes=60,
-                    num_dezenas_jogo=6,
-                    window_size=DEFAULT_WINDOW_SIZE,
-                )
-                modelo._obter_ou_construir_rede().load_weights(args.artefato_modelo)
-            print(f"Modelo {args.modelo} carregado do artefato.")
-        else:
-            # Fallback: modelo com pesos iniciais (não treinado)
-            print(
-                f"AVISO: Nenhum artefato de modelo especificado para "
-                f"{args.modelo}. Usando pesos iniciais uniformes (não treinado)."
-            )
-            if args.modelo == "M1":
-                from lstm_virada.models import PlackettLuce
-                modelo = PlackettLuce()
-                pesos_iniciais = {i: 1.0 for i in range(1, 61)}
-                modelo.ajustar_pesos(pesos_iniciais)
-            elif args.modelo == "M2":
-                from lstm_virada.models import FisherModel
-                modelo = FisherModel()
-                pesos_iniciais = {i: 1.0 for i in range(1, 61)}
-                modelo.ajustar_pesos(pesos_iniciais)
-            elif args.modelo == "M3":
-                from lstm_virada.models import PositionalModel
-                modelo = PositionalModel(num_classes=60, num_dezenas_jogo=6)
-                from collections import Counter
-                contagens = [Counter() for _ in range(6)]
-                df_mega = df[df["is_virada"] == 0]
-                for _, row in df_mega.iterrows():
-                    for j, col in enumerate(DEZENA_COLS):
-                        contagens[j][row[col]] += 1
-                dists = []
-                for j in range(6):
-                    total = sum(contagens[j].values())
-                    dist = {
-                        d: (contagens[j].get(d, 0) + 1) / (total + 60)
-                        for d in range(1, 61)
-                    }
-                    dists.append(dist)
-                modelo.ajustar_distribuicoes(dists)
-            elif args.modelo == "M4":
-                from lstm_virada.models import SeqPLModel
-                modelo = SeqPLModel(
-                    num_classes=60,
-                    num_dezenas_jogo=6,
-                    window_size=DEFAULT_WINDOW_SIZE,
-                )
-                # Construir rede para forward pass
-                modelo._obter_ou_construir_rede()
-            elif args.modelo in ("M5-SET", "M5-CCE"):
-                from lstm_virada.models import LSTMSeisCabecas
-                variante = (
-                    VARIANTE_SET if args.modelo == "M5-SET" else VARIANTE_CCE
-                )
-                modelo = LSTMSeisCabecas(
-                    variante=variante,
-                    num_classes=60,
-                    num_dezenas_jogo=6,
-                    window_size=DEFAULT_WINDOW_SIZE,
-                )
-                modelo._obter_ou_construir_rede()
+    efetivo = (
+        resolver_modelo(args.modelo)
+        if args.modelo in _MODELOS_TREINADOS
+        else args.modelo
+    )
 
-    # Construir janela de inferência para modelos neurais
-    if args.modelo in ("M4", "M5-SET", "M5-CCE") and modelo is not None:
-        janela_inferencia = construir_janela_atual(
-            df, window_size=DEFAULT_WINDOW_SIZE
+    if args.modelo in _MODELOS_TREINADOS:
+        print(f"Carregando artefato: {args.artefato_modelo}")
+        modelo = _carregar_modelo_treinado(
+            args.modelo, args.artefato_modelo, args.window_size
         )
+        print(f"Modelo {args.modelo} carregado.")
+    else:
+        modelo, concurso_alvo = _ajustar_baseline(args.modelo, df)
+        print(f"Baseline {args.modelo} ajustado no histórico.")
 
-    # Gera jogos
-    print(f"\nGerando {args.K} jogos com modelo {args.modelo} (seed={args.seed}, diversidade={args.diversidade})...")
-    
+    if efetivo in _MODELOS_NEURAIS:
+        janela = _construir_janela(df, args.window_size)
+        print(f"Janela construída: x_seq={janela['x_seq'].shape}")
+
+    print(
+        f"\nGerando {args.K} jogos com modelo {args.modelo} "
+        f"(seed={args.seed}, diversidade={args.diversidade}, "
+        f"T={args.temperatura})..."
+    )
+
     resultado = generate_from_model(
         model=modelo,
         model_name=args.modelo,
@@ -292,19 +283,26 @@ def main():
         dataset_hash=args.dataset_hash or hash_dataset,
         config_hash=args.config_hash,
         commit=args.commit,
-        janela_inferencia=janela_inferencia,
+        janela_inferencia=janela,
+        temperature=args.temperatura,
+        concurso_alvo=concurso_alvo,
     )
 
-    # Salva resultado
     caminho_saida = save_generation(resultado, Path(args.output_dir))
     print(f"\nArquivo salvo: {caminho_saida}")
     print(f"Jogos gerados: {len(resultado.games)}")
     print(f"Saturado: {resultado.metadata.saturated}")
     print(f"Tentativas: {resultado.metadata.attempts}")
-    print(f"\nJogos gerados:")
+    print("\nJogos gerados:")
     for i, jogo in enumerate(resultado.games, 1):
         print(f"  Jogo {i:2d}: {jogo}")
 
+    return 0
+
 
 if __name__ == "__main__":
-    main()
+    try:
+        raise SystemExit(main())
+    except GenerationError as exc:
+        print(f"erro: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc

@@ -1,0 +1,3 @@
+# Mantém CSVs de dados como binário/texto sem conversão de EOL.
+# O hash SHA-256 do dataset processado depende de LF fixo (lineterminator="\n").
+data/**/*.csv -text

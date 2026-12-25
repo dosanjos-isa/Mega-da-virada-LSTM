@@ -439,7 +439,8 @@ def export_processed_dataset(
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temp_file = output_path.with_suffix(f".tmp_{os.getpid()}")
 
-    df.to_csv(temp_file, index=False, encoding="utf-8")
+    # LF fixo para hash determinístico entre Windows/WSL (ver emenda hash d040c0d0).
+    df.to_csv(temp_file, index=False, encoding="utf-8", lineterminator="\n")
     os.replace(temp_file, output_path)
 
     dataset_hash = compute_sha256(output_path)
@@ -528,3 +529,39 @@ def run_pipeline(
     )
 
     return df_unified, dataset_hash, manifest
+
+
+# Hash oficial do dataset processado (congelado). Fonte: data/manifests/manifest.json
+# e emenda de hash no spec/PROJECT_SPEC.md. Qualquer divergência deve abortar.
+HASH_DATASET_PROCESSADO_OFICIAL: str = (
+    "d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d"
+)
+
+
+def carregar_dataset_processado(
+    processed_path: Path,
+    hash_esperado: str = HASH_DATASET_PROCESSADO_OFICIAL,
+) -> tuple[pd.DataFrame, str]:
+    """Carrega o dataset processado congelado e verifica seu SHA-256.
+
+    Não regenera o dataset. Use `run_pipeline()` apenas pelo comando explícito
+    de rebuild quando houver mudança intencional nos dados/contrato.
+
+    Raises:
+        FileNotFoundError: se o CSV não existir.
+        ValueError: se o hash divergir do esperado.
+    """
+    if not processed_path.exists():
+        raise FileNotFoundError(
+            f"Dataset processado não encontrado: {processed_path}. "
+            "Rebuild explícito necessário (não automático)."
+        )
+    hash_atual = compute_sha256(processed_path)
+    if hash_atual != hash_esperado:
+        raise ValueError(
+            "Hash do dataset processado diverge do hash oficial congelado. "
+            f"Esperado={hash_esperado} Atual={hash_atual} Arquivo={processed_path}. "
+            "Abortando para evitar uso de dados não auditados."
+        )
+    df = pd.read_csv(processed_path)
+    return df, hash_atual

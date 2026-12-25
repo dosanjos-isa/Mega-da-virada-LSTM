@@ -946,7 +946,7 @@ Mega da virada LSTM/
 
 ### 24.3. Diretórios ignorados pelo Git
 
-- `.venv/`, `.venv-treino/`, `.venv-treino-wsl/`, `python311/` — ambientes virtuais não versionados.
+- `.venv/`, `.venv-treino/`, `.venv-treino-wsl/`, `python311/`, `.venvs/` — ambientes virtuais não versionados.
 - `artifacts/` — artefatos gerados pelo pipeline (modelos, gerações).
 - `data/processed/` e `data/manifests/` — dados processados e manifestos (gerados).
 - `__pycache__/`, `*.py[cod]`, `*.egg-info/` — cache Python.
@@ -984,7 +984,7 @@ deactivate
 O WSL2 permite aceleração por GPU NVIDIA via CUDA:
 
 ```bash
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh   # define LD_LIBRARY_PATH para CUDA
 python -c "import tensorflow as tf; print(tf.config.list_physical_devices('GPU'))"
 python scripts/run_treino.py --modelo M5-SET --epocas 100 --seeds 10
@@ -1014,7 +1014,7 @@ deactivate
 ### 27.3. Treino (WSL/GPU)
 
 ```bash
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh
 python scripts/run_treino.py --modelo M5-SET --epocas 100 --seeds 10 --window-size 20
 deactivate
@@ -1023,7 +1023,7 @@ deactivate
 ### 27.4. Geração de jogos
 
 ```bash
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh
 python scripts/run_generation.py --modelo M1 --K 10 --seed 42 --diversidade 4
 deactivate
@@ -1112,7 +1112,33 @@ O pré-registro estatístico foi incorporado a este documento (seções 15, 16, 
 
 ## 34. Emendas e Desvios Metodológicos
 
-Nenhuma emenda foi registrada até o momento. Todas as decisões metodológicas estão refletidas neste documento único (seções ADR-001, ADR-002 e ADR-003).
+### Emenda E-001 — Identidade do modelo M3 (2026-11-20)
+
+**Decisão:** "M3" é o nome canônico do produto posicional neural com likelihood de conjunto; "M5-SET" identifica a arquitetura/variante LSTM que o implementa. `resolver_modelo("M3") == "M5-SET"`. Não existe um modelo M3 empírico separado: essa função é exercida pelo baseline B2a ($\kappa = 1{,}0$).
+
+**Justificativa:** §12.4, §12.6, §12.7 e ADR-002 descrevem M3 como o produto posicional normalizado por $Z$ e a LSTM de 6 cabeças como sua instância condicionada ao histórico. A implementação empírica com suavização Laplace $\kappa=1$ é bit-a-bit idêntica a B2a; usá-la como M3 tornaria a hipótese S1 (M3 vs B2a) degenerada ($\Delta_t \equiv 0$).
+
+**Impacto:** S1 permanece "M3 vs B2a" e passa a comparar o produto posicional neural (M5-SET) contra as marginais empíricas suavizadas. Resultados de M3 devem ser rotulados "M3", preservando o pré-registro. Nenhum resultado experimental foi utilizado para justificar esta emenda.
+
+### Emenda E-002 — Hash canônico do dataset processado (2026-12-25)
+
+**Decisão:** o hash SHA-256 oficial do `data/processed/dataset_megasena_virada_processed.csv` (concursos 1–3074) passa a ser `d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d` (128431 bytes, LF).
+
+**Justificativa:** o hash anterior `3ed2b80b867c6077c9e4b70ef4a902ffb53d94e519b7b925f5098fc4e1ff6aff` (131506 bytes, CRLF) foi gerado em Windows/Python 3.11.9 e tem conteúdo idêntico ao `d040c0d0` exceto finais de linha (CRLF→LF). A diferença foi causada por EOL dependente de SO; o pipeline foi corrigido para gravar com `lineterminator="\n"` e `.gitattributes` fixa `data/**/*.csv -text`. Nenhum resultado oficial havia sido visto na troca.
+
+**Impacto:** referências operacionais ao hash do dataset usam `d040c0d0`. O hash `3ed2b80b` permanece registrado como histórico em `data/manifests/manifest.json`. Dados brutos, recorte, hipóteses, métricas e critérios permanecem inalterados.
+
+### Emenda E-003 — Decisões operacionais C1/C2/C6/C7 (2026-12-25)
+
+**Decisão (C1 — artefatos Teste A / modos):** separar três modos: `walk-forward`, `teste-a`, `final`. Artefatos do Teste A: treino 1–2470, validação 2471–2772 (300 regulares, apenas early stopping), teste 2773–3074; sem retreino após seleção; pesos congelados no teste; janela de entrada pode usar concursos anteriores ao alvo, nunca o próprio alvo ou posteriores. Baselines ajustados só com dados anteriores a 2773 (corte informado). `walk-forward` deixa de salvar modelo treinado com 1–3074. Todo artefato grava: finalidade, último concurso de treino e de validação, seed, época escolhida, hash do dataset e commit. `run_teste_a.py` recusa artefato sem esses campos ou que tenha usado concurso >= 2773 em treino/validação. Treinar artefatos para todos os modelos exigidos por H1 e S1–S5.
+
+**Decisão (C2 — agregação de seeds):** por concurso, média dos log-scores de todas as seeds pré-registradas; um valor por concurso e modelo (300 pares). Nunca tratar seeds como amostras independentes. Mesma regra no walk-forward, por Virada (11 valores). Desvio entre seeds é apenas descritivo. Falta de uma seed = erro. A CLI do Teste A aceita vários artefatos por modelo.
+
+**Decisão (C6 — sanidades):** não usar bloco 2773–3074. Bloco próprio: treino 1–1870, validação 1871–2170, avaliação 2171–2470, sem Viradas na avaliação (297 concursos). Rótulos permutados (M1,M3): permutar alvos em 1–2470, retreinar e avaliar. Entradas aleatórias (M3,M5-CCE): janelas multi-hot aleatórias, retreinar e avaliar (não se aplica a M1 se ele ignora a entrada; confirmar no código). 20 repetições por teste/modelo: permutação seeds 1000–1019, modelo seeds 0–19; mesmas épocas/paciência do treino oficial. Uma repetição "vence" se Wilcoxon unilateral contra B0 der p < 0,05 E diferença média > 0. Teste falha com >=5 vitórias em 20 (risco falso alarme somando 4 combinações ~1%). B2a/B2b apenas descritivo. Se falhar: repetir com 20 históricos sintéticos uniformes; falhou também = `erro_vazamento` (exit 2); passou = `atenção` (exit 1), parar e relatar. Sentinela, paridade de K e normalização mantidas; repetir normalização/paridade nos artefatos oficiais antes de abrir Teste A. Vencer B2a/B2b sem vencer B0 não é evidência de sinal.
+
+**Decisão (C7 — treino final/prospectivo 2026):** M1, concursos 1–3074, sem validação e sem early stopping. Épocas = mediana da melhor época (menor perda de validação) dos 33 ajustes do M1 no walk-forward, arredondada para cima (não usar "épocas executadas"). Seed do modelo 0. Seed da geração 42. K=10. Uma única geração.
+
+**Impacto:** decisões operacionais sem alterar dados brutos, recorte do Teste A, hipóteses, alfa, efeito mínimo ou modelo primário.
 
 ---
 

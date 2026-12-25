@@ -1,0 +1,37 @@
+{
+  "criado_em": "2026-11-05T18:51:37.190624Z",
+  "atualizado_em": "2026-12-25T16:30:00Z",
+  "nota_proveniencia": "arquivo bruto megasena-download-resultados.csv ja esta normalizado; hash inicial 088db01f... registrado no notebook 00 nao confere com o atual 043a16a7...; commit 8efe765 contem a versao normalizada; original nao esta no Git. Proveniencia parcial. | 2026-12-25: hash do processado atualizado para d040c0d0 (LF) apos confirmacao de equivalencia de conteudo com 3ed2b80b (CRLF, Windows Py3.11.9); nenhum resultado oficial havia sido visto.",
+  "arquivos": {
+    "data/raw/megasena-download-resultados.csv": {
+      "papel": "historico_completo_mega_sena",
+      "sha256": "043a16a7044d54eed9388629de3205ea2b8340c8f86b14525d3bed99ac3a6cc8",
+      "tamanho_bytes": 121890
+    },
+    "data/raw/mega_da_virada.csv": {
+      "papel": "lista_viradas",
+      "sha256": "b0f60e6d325e591af190d8d1f60852a6cb0988931a1aab93dbf782d6822274b6",
+      "tamanho_bytes": 525
+    },
+    "data/processed/dataset_megasena_virada_processed.csv": {
+      "papel": "dataset_unificado",
+      "sha256": "d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d",
+      "tamanho_bytes": 128431,
+      "line_endings": "LF",
+      "nota": "hash oficial congelado (d040c0d0, LF). Conteúdo idêntico ao 3ed2b80b (CRLF) gerado em Windows/Python 3.11.9; diferença apenas de fim de linha. Nenhum resultado oficial havia sido visto na troca.",
+      "historico_hashes": [
+        {
+          "sha256": "3ed2b80b867c6077c9e4b70ef4a902ffb53d94e519b7b925f5098fc4e1ff6aff",
+          "tamanho_bytes": 131506,
+          "line_endings": "CRLF",
+          "nota": "gerado em Windows/Python 3.11.9 (2026-11-20); conteúdo idêntico ao d040c0d0 exceto EOL. Tamanho 127176 registrado anteriormente no manifesto era inconsistente com o hash."
+        },
+        {
+          "sha256": "247c36d7",
+          "nota": "hash anterior mencionado no manifesto; não válido (pré-virada_ano P0-02)."
+        }
+      ]
+    }
+  },
+  "commit": "702b8c27ce800d7abf2a6c4ab6bce8d001e8a4d6"
+}

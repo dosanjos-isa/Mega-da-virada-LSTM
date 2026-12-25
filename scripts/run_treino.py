@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 
 # Adiciona src ao path
 _SRC_DIR = Path(__file__).resolve().parent.parent / "src"
@@ -33,25 +34,9 @@ try:
 except ImportError:  # pragma: no cover
     TF_DISPONIVEL = False
 
-from lstm_virada.data import run_pipeline
-from lstm_virada.train_walkforward import (
-    treinar_walkforward_modelo,
-    MAX_EPOCHS,
-    EARLY_STOPPING_PACIENCIA,
-    SEEDS_MODELO_ESTATICO,
-    SEEDS_MODELO_NEURAL,
-)
-from lstm_virada.models import (
-    PlackettLuce,
-    FisherModel,
-    PositionalModel,
-    SeqPLModel,
-    LSTMSeisCabecas,
-    VARIANTE_SET,
-    VARIANTE_CCE,
-    NUM_CLASSES,
-    NUM_DEZENAS_JOGO,
-)
+# Importações tardias: os módulos de treino carregam TensorFlow.
+# Eles serão importados dentro das funções que necessitam, permitindo
+# que o CLI funcione sem TF quando solicitado apenas os testes de sanidade.
 
 
 def verificar_ambiente() -> None:
@@ -75,18 +60,17 @@ def verificar_ambiente() -> None:
 
 
 def carregar_dados() -> dict:
-    """Carrega e prepara os dados para treinamento.
+    """Carrega o dataset processado congelado (sem regenerar).
 
     Returns:
         Dicionário com "concursos", "dezenas", "is_virada", "virada_ano",
         "hash_dataset".
     """
-    print("Carregando e preparando dados...")
-    df, hash_dataset, manifest = run_pipeline(
-        Path("data/raw/megasena-download-resultados.csv"),
-        Path("data/raw/mega_da_virada.csv"),
-        Path("data/processed/dataset_megasena_virada_processed.csv"),
-    )
+    from lstm_virada.data import carregar_dataset_processado
+
+    print("Carregando dataset processado congelado...")
+    processed_path = Path("data/processed/dataset_megasena_virada_processed.csv")
+    df, hash_dataset = carregar_dataset_processado(processed_path)
 
     print(f"  Dataset: {len(df)} concursos, hash: {hash_dataset[:16]}...")
 
@@ -137,6 +121,9 @@ def salvar_modelo_neural(
 
 
 def main() -> int:
+    # Valor temporário - será substituído após importação tardia
+    _MAX_EPOCHS_TEMP = 100
+
     parser = argparse.ArgumentParser(
         description="Treino de modelos para a Mega da Virada"
     )
@@ -149,8 +136,8 @@ def main() -> int:
     parser.add_argument(
         "--epocas",
         type=int,
-        default=MAX_EPOCHS,
-        help=f"Número máximo de épocas (padrão: {MAX_EPOCHS})",
+        default=_MAX_EPOCHS_TEMP,
+        help=f"Número máximo de épocas (padrão: {_MAX_EPOCHS_TEMP})",
     )
     parser.add_argument(
         "--seeds",
@@ -178,12 +165,121 @@ def main() -> int:
         default="artifacts/resultados",
         help="Diretório para salvar resultados do walk-forward",
     )
+    parser.add_argument(
+        "--modo",
+        choices=["walk-forward", "teste-a", "final"],
+        default="walk-forward",
+        help="Modo: walk-forward (avaliação), teste-a (treino 1-2470/val 2471-2772), final (1-3074 sem val).",
+    )
+    parser.add_argument(
+        "--testes-sanidade",
+        action="store_true",
+        help="Executar os 5 testes de sanidade em conjunto",
+    )
+    parser.add_argument(
+        "--teste-sanidade",
+        type=str,
+        choices=[
+            "rotulos-permutados",
+            "entradas-aleatorias",
+            "sentinela-vazamento",
+            "paridade-k",
+            "normalizacao",
+        ],
+        help="Executar um teste de sanidade individual",
+    )
 
     args = parser.parse_args()
 
-    verificar_ambiente()
+    # Se solicitado execução individual de teste de sanidade, pular verificação
+    # de ambiente TensorFlow e carregamento de dados pesados
+    if not args.testes_sanidade and not args.teste_sanidade:
+        verificar_ambiente()
 
-    # Determinar seeds
+    # Executar testes de sanidade (conjunto ou individual)
+    if args.teste_sanidade or args.testes_sanidade:
+        print("sanidades não implementadas (E-003)", file=sys.stderr)
+        return 3
+    if False:  # placeholder para manter fluxo; C6 pendente
+        pass
+    if args.teste_sanidade:
+
+        resultado = executar_teste_sanidade_individual(args.teste_sanidade)
+        print()
+        print("=" * 60)
+        print(f"  Teste de sanidade: {args.teste_sanidade.replace('-', ' ').title()}")
+        print("=" * 60)
+        print()
+        if resultado["sucesso"]:
+            print("RESULTADO: PASSOU")
+            print(f"VEREDITO: {resultado['veredito_global'].upper()}")
+            return 0
+        else:
+            print("RESULTADO: FALHOU")
+            print(f"VEREDITO: {resultado['veredito_global'].upper()}")
+            # Determinar código de saída baseado no veredito
+            if resultado["veredito_global"] == "erro_vazamento":
+                return 2
+            elif resultado["veredito_global"] in ("atenção", "erro operacional"):
+                return 3
+            else:
+                return 1
+    elif args.testes_sanidade:
+        # Execução conjunta (existing functionality)
+        from lstm_virada.evaluation import (
+            testar_rotulos_permutados,
+            testar_entradas_aleatorias,
+            testar_sentinela_vazamento,
+            testar_paridade_k,
+            testar_normalizacao,
+            executar_testes_sanidade,
+        )
+        resultados = executar_testes_sanidade_conjunta()
+        print()
+        print("=" * 60)
+        print("  Executando 5 testes de sanidade")
+        print("=" * 60)
+        print()
+        for i, (nome, resultado) in enumerate(resultados.items(), 1):
+            status = "PASSOU" if resultado["sucesso"] else "FALHOU"
+            print(f"  [{i}/5] {nome.replace('_', ' ').title():30s} - {status}")
+        print()
+        # Determinar veredito global
+        falhas = sum(1 for r in resultados.values() if not r["sucesso"])
+        if falhas == 0:
+            print("VEREDITO GLOBAL: PASSADO")
+            print("Código de saída: 0")
+            return 0
+        elif falhas == 1:
+            print("VEREDITO GLOBAL: ATENÇÃO")
+            print("Código de saída: 1")
+            return 1
+        else:
+            print("VEREDITO GLOBAL: ERRO_VAZAMENTO")
+            print("Código de saída: 2")
+            return 2
+
+    # Importações tardias para execução de treino (evita bloqueio TF no CLI)
+    from lstm_virada.train_walkforward import (
+        treinar_walkforward_modelo,
+        MAX_EPOCHS,
+        EARLY_STOPPING_PACIENCIA,
+        SEEDS_MODELO_ESTATICO,
+        SEEDS_MODELO_NEURAL,
+    )
+    from lstm_virada.models import (
+        PlackettLuce,
+        FisherModel,
+        PositionalModel,
+        SeqPLModel,
+        LSTMSeisCabecas,
+        VARIANTE_SET,
+        VARIANTE_CCE,
+        NUM_CLASSES,
+        NUM_DEZENAS_JOGO,
+    )
+
+    # Determinar seeds após importação
     if args.seeds is None:
         if args.modelo in ("M1", "M2"):
             seeds = list(range(SEEDS_MODELO_ESTATICO))
@@ -203,7 +299,7 @@ def main() -> int:
     print("=" * 60)
     print()
 
-    # Carregar dados
+    # Carregar dados (congelados; sem regenerar)
     dados = carregar_dados()
 
     # Executar treino walk-forward
@@ -235,121 +331,71 @@ def main() -> int:
     output_dir.mkdir(parents=True, exist_ok=True)
     resultados_dir.mkdir(parents=True, exist_ok=True)
 
-    print(f"Salvando modelos em {output_dir}...")
+    from lstm_virada.artifacts import construir_metadados_treino
 
-    # Para modelos estáticos (M1/M2), salvar um modelo por seed
-    # (usando os dados do último fold como exemplo de treinamento final)
-    if args.modelo in ("M1", "M2"):
+    def _salvar_meta(artefato: Path, **meta_kwargs) -> None:
+        meta = construir_metadados_treino(**meta_kwargs)
+        artefato.with_suffix(artefato.suffix + ".meta.json").write_text(
+            json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+        )
+
+    if args.modo == "walk-forward":
+        # C1/E-003: walk-forward não salva modelo final treinado em 1-3074.
+        print("Modo walk-forward: artefatos de modelo final NÃO são salvos (C1/E-003).")
+    elif args.modo == "teste-a":
+        # C1: treino 1-2470, validação 2471-2772 (early stopping), teste 2773-3074 reservado.
+        concursos = dados["concursos"]
+        dezenas = dados["dezenas"]
+        mask_treino = concursos <= 2470
+        mask_val = (concursos >= 2471) & (concursos <= 2772)
+        treino_dados = [tuple(int(d) for d in row) for row in dezenas[mask_treino]]
+        val_dados = [tuple(int(d) for d in row) for row in dezenas[mask_val]]
+        dados_fit = treino_dados + val_dados
+        n_val = len(val_dados)
         for seed in seeds:
             np.random.seed(seed)
-            modelo = (
-                PlackettLuce()
-                if args.modelo == "M1"
-                else FisherModel()
-            )
-            # Treinar com todos os dados disponíveis
-            todos_dados = [
-                tuple(int(d) for d in row) for row in dados["dezenas"]
-            ]
-            if args.modelo == "M1":
+            if args.modelo in ("M1", "M2"):
+                modelo = PlackettLuce() if args.modelo == "M1" else FisherModel()
                 historico = modelo.treinar_mle(
-                    dados=todos_dados,
+                    dados=dados_fit,
                     epocas=args.epocas,
                     taxa_aprendizado=1e-2,
                     paciencia=EARLY_STOPPING_PACIENCIA,
-                    fracao_validacao=0.10,
+                    fracao_validacao=max(0.01, n_val / max(1, len(dados_fit))),
                     seed=seed,
                     verbose=0,
                 )
-            else:
-                historico = modelo.treinar_mle(
-                    dados=todos_dados,
-                    epocas=args.epocas,
-                    taxa_aprendizado=1e-2,
-                    paciencia=EARLY_STOPPING_PACIENCIA,
-                    fracao_validacao=0.10,
-                    seed=seed,
-                    verbose=0,
-                )
-            filepath = salvar_modelo_estatico(
-                modelo, args.modelo, seed, output_dir
-            )
-            print(f"  Salvado: {filepath}")
-
-    # Para modelos neurais (M3, M4, M5-SET, M5-CCE), salvar rede Keras
-    # treinada com todos os dados disponíveis
-    if args.modelo in ("M3", "M4", "M5-SET", "M5-CCE"):
-        for seed in seeds:
-            np.random.seed(seed)
-            if args.modelo == "M3":
-                variante = VARIANTE_SET
-                modelo = LSTMSeisCabecas(
-                    variante=variante,
-                    num_classes=NUM_CLASSES,
-                    num_dezenas_jogo=NUM_DEZENAS_JOGO,
-                    window_size=args.window_size,
-                )
-            elif args.modelo == "M4":
-                modelo = SeqPLModel(
-                    num_classes=NUM_CLASSES,
-                    num_dezenas_jogo=NUM_DEZENAS_JOGO,
-                    window_size=args.window_size,
-                )
-            else:  # M5-SET / M5-CCE
-                variante = (
-                    VARIANTE_SET if args.modelo == "M5-SET" else VARIANTE_CCE
-                )
-                modelo = LSTMSeisCabecas(
-                    variante=variante,
-                    num_classes=NUM_CLASSES,
-                    num_dezenas_jogo=NUM_DEZENAS_JOGO,
-                    window_size=args.window_size,
-                )
-
-            todos_dados = [
-                tuple(int(d) for d in row) for row in dados["dezenas"]
-            ]
-            # Construir janelas com todos os dados
-            n = len(todos_dados)
-            multihot = np.zeros((n, 61), dtype=np.float32)
-            for r in range(n):
-                for dez in todos_dados[r]:
-                    multihot[r, int(dez) - 1] = 1.0
-
-            janelas_list = []
-            alvos_list = []
-            for t in range(args.window_size, n):
-                janela = multihot[t - args.window_size : t]
-                alvo = np.array(todos_dados[t], dtype=np.int32) - 1
-                janelas_list.append(janela)
-                alvos_list.append(alvo)
-
-            if len(janelas_list) > 0:
-                janelas_arr = np.asarray(janelas_list, dtype=np.float32)
-                alvos_arr = np.asarray(alvos_list, dtype=np.int32)
-                alvos_virada_arr = np.zeros(len(alvos_arr), dtype=np.float32)
-
-                modelo.treinar(
-                    dados=todos_dados,
-                    janelas=janelas_arr,
-                    alvos_virada=alvos_virada_arr,
-                    epocas=args.epocas,
-                    taxa_aprendizado=1e-3,
-                    verbose=0,
-                )
-
-                output_dir.mkdir(parents=True, exist_ok=True)
-                timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-                filename = f"{args.modelo}_seed{seed}_{timestamp}.keras"
-                filepath = output_dir / filename
-                rede = modelo._obter_ou_construir_rede()
-                rede.save(str(filepath))
+                filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
+                ep_escolhida = int(np.argmin(historico["val_loss"])) + 1 if historico.get("val_loss") else None
+                _salvar_meta(filepath, finalidade="teste-a", ultimo_concurso_treino=2470,
+                             ultimo_concurso_validacao=2772, seed=seed,
+                             epoca_escolhida=ep_escolhida, hash_dataset=dados["hash_dataset"], commit=None)
                 print(f"  Salvado: {filepath}")
             else:
-                print(
-                    f"  AVISO: dados insuficientes para treino de "
-                    f"{args.modelo} com window_size={args.window_size}"
-                )
+                print(f"  AVISO: modo teste-a para {args.modelo} requer implementação neural dedicada (não executado nesta fase).")
+                break
+    elif args.modo == "final":
+        # C7: M1, 1-3074, sem validação e sem early stopping.
+        if args.modelo != "M1":
+            raise SystemExit("Modo final (prospectivo 2026) suportado apenas para M1 (C7/E-003).")
+        todos_dados = [tuple(int(d) for d in row) for row in dados["dezenas"]]
+        for seed in seeds:
+            np.random.seed(seed)
+            modelo = PlackettLuce()
+            historico = modelo.treinar_mle(
+                dados=todos_dados,
+                epocas=args.epocas,
+                taxa_aprendizado=1e-2,
+                paciencia=args.epocas,  # sem early stopping
+                fracao_validacao=0.0,
+                seed=seed,
+                verbose=0,
+            )
+            filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
+            _salvar_meta(filepath, finalidade="final", ultimo_concurso_treino=int(dados["concursos"].max()),
+                         ultimo_concurso_validacao=None, seed=seed,
+                         epoca_escolhida=args.epocas, hash_dataset=dados["hash_dataset"], commit=None)
+            print(f"  Salvado: {filepath}")
 
     # Salvar resultados do walk-forward em JSON
     resultados = {
@@ -386,6 +432,193 @@ def main() -> int:
     print()
     print("Treino concluído com sucesso!")
     return 0
+
+
+def _preparar_dados_sanidade() -> dict:
+    """Preparar dados mínimos para testes de sanidade sem TensorFlow.
+
+    Importa tardio para evitar bloqueio TF. Retorna dados sintéticos ou
+    carregados do dataset processado se disponível.
+    """
+    from lstm_virada.evaluation import (
+        testar_rotulos_permutados,
+        testar_entradas_aleatorias,
+        testar_paridade_k,
+        testar_normalizacao,
+        ResultadoTesteA,
+        PlanoTesteA,
+        executar_teste_a,
+    )
+    from lstm_virada.splits import TesteASplitter
+    from lstm_virada.data import carregar_dataset_processado
+
+    # Carregar dataset processado congelado (sem regenerar)
+    csv_processado = Path("data/processed/dataset_megasena_virada_processed.csv")
+    df, _hash_dataset = carregar_dataset_processado(csv_processado)
+    df = df.sort_values("concurso").reset_index(drop=True)
+
+    # Montar plano de teste A usando modelos sintéticos (sem TensorFlow)
+    from lstm_virada.evaluation import montar_plano_teste_a
+
+    plano = montar_plano_teste_a(df, window_size=20, exigir_referencia=False)
+
+    # Usar modelos sintéticos que não requerem TensorFlow
+    # (idênticos aos usados nos testes unitários; evita import de resolver_modelo)
+    import numpy as np
+
+    class _ModeloSintetico:
+        """Modelo sintético que obeya o contrato AvaliacaoModelo."""
+
+        def __init__(self, nome: str, log_p_mean: float) -> None:
+            self.nome = nome
+            self.tipo = "probabilistico"
+            self.artefato_hash = None
+            self.log_p = tuple(np.full(300, log_p_mean, dtype=np.float64))
+            self.acertos = None
+
+    modelos: dict[str, object] = {
+        "M1": _ModeloSintetico("M1", -5.0),
+        "B0": _ModeloSintetico("B0", -np.log(50_063_860)),  # log-uniforme
+    }
+
+    from lstm_virada.evaluation import ResultadoTesteA
+
+    resultado = ResultadoTesteA(plano=plano, modelos=modelos)  # type: ignore[arg-type]
+
+    return {
+        "df": df,
+        "resultado": resultado,
+        "plano": plano,
+        "splitter_class": TesteASplitter,
+    }
+
+
+def executar_teste_sanidade_individual(nome_teste: str) -> dict:
+    """Executar um teste de sanidade individual.
+
+    Args:
+        nome_teste: nome do teste ("rotulos-permutados", "entradas-aleatorias",
+                    "sentinela-vazamento", "paridade-k", "normalizacao")
+
+    Returns:
+        dicionário com "sucesso", "veredito_global" e detalhes
+    """
+    from lstm_virada.evaluation import (
+        testar_rotulos_permutados,
+        testar_entradas_aleatorias,
+        testar_sentinela_vazamento,
+        testar_paridade_k,
+        testar_normalizacao,
+        executar_testes_sanidade,
+        ResultadoTesteA,
+        PlanoTesteA,
+    )
+    from lstm_virada.splits import TesteASplitter
+    from pathlib import Path
+    import numpy as np
+    import pandas as pd
+
+    preparacao = _preparar_dados_sanidade()
+    df = preparacao["df"]
+    resultado = preparacao["resultado"]
+    splitter_class = preparacao["splitter_class"]
+
+    # Mapear nome do teste para função
+    testes_map = {
+        "rotulos-permutados": testar_rotulos_permutados,
+        "entradas-aleatorias": testar_entradas_aleatorias,
+        "sentinela-vazamento": testar_sentinela_vazamento,
+        "paridade-k": testar_paridade_k,
+        "normalizacao": testar_normalizacao,
+    }
+
+    if nome_teste not in testes_map:
+        return {
+            "sucesso": False,
+            "veredito_global": "erro operacional",
+            "detalhes": [f"Teste desconhecido: {nome_teste}"],
+        }
+
+    funcao_teste = testes_map[nome_teste]
+
+    # Preparar argumentos baseado no teste
+    if nome_teste == "sentinela-vazamento":
+        # Requer df e splitter_class
+        teste_resultado = funcao_teste(df, splitter_class)
+    else:
+        # Requer ResultadoTesteA
+        teste_resultado = funcao_teste(resultado)
+
+    # Determinar veredito global baseado no resultado do teste individual
+    if teste_resultado["sucesso"]:
+        veredito_global = "passado"
+        codigo_saida = 0
+    else:
+        # Verificar se é vazamento ou erro operacional
+        detalhes = teste_resultado.get("detalhes", [])
+        tem_vazamento = any("vazamento" in str(d).lower() or "Vazamento" in str(d) for d in detalhes)
+
+        if tem_vazamento:
+            veredito_global = "erro_vazamento"
+            codigo_saida = 2
+        else:
+            # Verificar se tem detalhes de atenção
+            if detalhes and any("aten" in str(d).lower() for d in detalhes):
+                veredito_global = "atenção"
+                codigo_saida = 1
+            else:
+                veredito_global = "erro operacional"
+                codigo_saida = 3
+
+    return {
+        "sucesso": teste_resultado["sucesso"],
+        "veredito_global": veredito_global,
+        "codigo_saida": codigo_saida,
+        "detalhes": teste_resultado.get("detalhes", []),
+    }
+
+
+def executar_testes_sanidade_conjunta() -> dict:
+    """Executar os 5 testes de sanidade em conjunto (funcionalidade existente).
+
+    Returns:
+        dicionário com resultados de cada teste e veredito global
+    """
+    from lstm_virada.evaluation import (
+        testar_rotulos_permutados,
+        testar_entradas_aleatorias,
+        testar_sentinela_vazamento,
+        testar_paridade_k,
+        testar_normalizacao,
+        executar_testes_sanidade,
+        executar_teste_a,
+        ResultadoTesteA,
+        PlanoTesteA,
+    )
+    from lstm_virada.splits import TesteASplitter
+
+    preparacao = _preparar_dados_sanidade()
+    df = preparacao["df"]
+    resultado = preparacao["resultado"]
+    splitter_class = preparacao["splitter_class"]
+
+    # Executar todos os testes usando a função oficial
+    resultado_completo = executar_testes_sanidade(
+        resultado=resultado,
+        df=df,
+        splitter_class=splitter_class,
+        window_size=20,
+    )
+
+    # Converter para dicionário de resultados por teste
+    resultados = {}
+    for nome, res in resultado_completo["resultados"].items():
+        resultados[nome] = {
+            "sucesso": res["sucesso"],
+            "detalhes": res.get("detalhes", []),
+        }
+
+    return resultados
 
 
 if __name__ == "__main__":
