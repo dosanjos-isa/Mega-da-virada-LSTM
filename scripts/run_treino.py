@@ -204,8 +204,12 @@ def main() -> int:
         from lstm_virada.sanity_c6 import executar_sanidades_c6
         out = args.output_dir or "artifacts/sanidade_c6"
         only = [x.strip() for x in args.sanidade_combos.split(",") if x.strip()] if args.sanidade_combos else None
-        resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only, grupo=args.grupo)
-        return int(resultado.get("exit_code", 2))
+        try:
+            resultado = executar_sanidades_c6(output_dir=out, max_reps=args.sanidade_max_reps, only_combos=only, grupo=args.grupo)
+            return int(resultado.get("exit_code", 2))
+        except Exception as e:
+            print(f"[C6] ERRO OPERACIONAL: {e}")
+            return 3
     # testes individuais legados (sentinela etc.) seguem abaixo
     if args.teste_sanidade:
 
@@ -487,6 +491,10 @@ def main() -> int:
                 "ultimo_concurso_validacao": f.ultimo_concurso_validacao,
                 "hash_dataset": f.hash_dataset,
                 "commit": f.commit,
+                "alpha": f.alpha,
+                "n_viradas_treino": f.n_viradas_treino,
+                "participacao_efetiva_viradas": f.participacao_efetiva_viradas,
+                "n_efetivo": f.n_efetivo,
             }
             for f in resultado_wf.fold_results
         ],

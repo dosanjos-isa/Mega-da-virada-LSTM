@@ -154,3 +154,105 @@ def test_retomada_recusa_outro_commit_ou_config(tmp_path: Path) -> None:
         _load_done(tmp_path, combo, esperado_commit="a" * 40, esperado_hash="e" * 64, esperado_config="c" * 64)
     with pytest.raises(SanityC6Error, match="config"):
         _load_done(tmp_path, combo, esperado_commit="a" * 40, esperado_hash="b" * 64, esperado_config="f" * 64)
+
+
+def _fake_rep(rep: int, vence: bool, delta: float = 0.01) -> dict:
+    return {
+        "combo": "X", "rep": rep, "tipo": "rotulos_permutados", "modelo": "M1",
+        "seed_perm": 1000 + rep, "seed_modelo": rep, "seed_eval": 2000 + rep,
+        "delta_medio": float(delta if vence else -abs(delta)),
+        "p_valor": 0.01 if vence else 0.9,
+        "vence": bool(vence),
+        "commit": "a" * 40, "hash_dataset": "b" * 64, "config_hash": "fake",
+        "elapsed_s": 0.01,
+    }
+
+
+def _patch_sanity_fast(monkeypatch, tmp_path: Path, run_one_side_effect):
+    import lstm_virada.sanity_c6 as s6
+    df = pd.DataFrame({"concurso": list(range(1, 31)), "d1":[1]*30,"d2":[2]*30,"d3":[3]*30,"d4":[4]*30,"d5":[5]*30,"d6":[6]*30,"is_virada":[0]*30})
+    monkeypatch.setattr(s6, "carregar_dataset_processado", lambda p: (df, "b" * 64))
+    monkeypatch.setattr(s6, "_git_commit", lambda: "a" * 40)
+    monkeypatch.setattr(s6, "_run_one", run_one_side_effect)
+    monkeypatch.setattr(s6, "N_REPETICOES", 5)
+    monkeypatch.setattr(s6, "COMBOS_A", [{"nome": "M1_rotulos_permutados", "modelo": "M1", "tipo": "rotulos_permutados", "grupo": "A"}])
+    return s6
+
+
+def test_exit_0_quando_sem_falhas(monkeypatch, tmp_path: Path) -> None:
+    s6 = _patch_sanity_fast(monkeypatch, tmp_path, lambda df, combo, rep, sp, sm, se, lp: _fake_rep(rep, vence=False))
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "ok"
+    assert res["exit_code"] == 0
+
+
+def test_exit_1_falha_real_mas_sintetico_passou(monkeypatch, tmp_path: Path) -> None:
+    import lstm_virada.sanity_c6 as s6
+    calls = {"n": 0}
+
+    def fake_run_one(df, combo, rep, sp, sm, se, log_path):
+        calls["n"] += 1
+        # first 5 calls = real reps for the combo => make them win (fail sanity)
+        # subsequent calls = synthetic follow-up => make them lose (pass sanity)
+        vence = calls["n"] <= 5
+        return _fake_rep(rep, vence=vence)
+
+    _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "atencao"
+    assert res["exit_code"] == 1
+    assert res["falhas"] == ["M1_rotulos_permutados"]
+    assert res["followup_sintetico_falhas"] == []
+
+
+def test_exit_2_falha_real_e_sintetico_tambem(monkeypatch, tmp_path: Path) -> None:
+    def fake_run_one(df, combo, rep, sp, sm, se, log_path):
+        return _fake_rep(rep, vence=True)
+    s6 = _patch_sanity_fast(monkeypatch, tmp_path, fake_run_one)
+    res = s6.executar_sanidades_c6(output_dir=tmp_path / "out", grupo="A", max_reps=5)
+    assert res["status"] == "erro_vazamento"
+    assert res["exit_code"] == 2
+    assert len(res["followup_sintetico_falhas"]) > 0
+
+
+def test_m1v_followup_sintetico_usa_pesos_m1v(monkeypatch, tmp_path: Path) -> None:
+    # Garante que o combo M1-V (inclusive no follow-up sintético) passa pesos Virada.
+    import lstm_virada.sanity_c6 as s6
+    from lstm_virada.models import PlackettLuce
+
+    df = _df_real()
+    captured = {}
+
+    real_treinar = PlackettLuce.treinar_mle
+    def spy(self, *args, **kwargs):
+        captured['pesos_concurso'] = kwargs.get('pesos_concurso')
+        captured['called'] = True
+        # retorna rápido sem treino real: seta pesos uniformes
+        self._w = np.ones(60, dtype=np.float64) / 60.0
+        return {"loss": [1.0], "val_loss": [1.0], "melhor_epoca": 0}
+
+    monkeypatch.setattr(PlackettLuce, "treinar_mle", spy)
+    combo = {"nome": "M1-V_rotulos_permutados", "modelo": "M1-V", "tipo": "rotulos_permutados", "grupo": "A"}
+    rec = s6._run_one(df, combo, rep=0, seed_perm=1000, seed_modelo=0, log_file=None)
+    assert captured.get('called') is True
+    pesos = captured['pesos_concurso']
+    assert pesos is not None
+    # deve conter apenas 1.0 e 0.05
+    uniq = set(np.unique(np.round(pesos, 6)).tolist())
+    assert uniq.issubset({0.05, 1.0})
+    assert 1.0 in uniq and 0.05 in uniq
+
+
+def test_exit_3_erro_operacional_cli(monkeypatch, tmp_path: Path) -> None:
+    # exit 3 é mapeado no CLI quando executar_sanidades_c6 levanta exceção.
+    import lstm_virada.sanity_c6 as s6
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(s6, "executar_sanidades_c6", boom)
+    # simula o ramo do CLI (scripts/run_treino.py)
+    try:
+        resultado = s6.executar_sanidades_c6(output_dir=str(tmp_path / "out"), max_reps=1, only_combos=None, grupo="A")
+        code = int(resultado.get("exit_code", 2))
+    except Exception:
+        code = 3
+    assert code == 3

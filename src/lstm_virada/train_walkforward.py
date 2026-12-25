@@ -69,6 +69,11 @@ class ResultadoFold:
     ultimo_concurso_validacao: int | None = None
     hash_dataset: str | None = None
     commit: str | None = None
+    # E-005/F2: peso da Virada (apenas M1-V; demais None)
+    alpha: float | None = None
+    n_viradas_treino: int | None = None
+    participacao_efetiva_viradas: float | None = None
+    n_efetivo: float | None = None
 
 
 @dataclass
@@ -428,8 +433,17 @@ def treinar_walkforward_modelo(
                 # early stopping paciência 10, validação cronológica 10%.
                 dados_treino = [tuple(int(d) for d in row) for row in dezenas_treino]
                 pesos_concurso = None
+                alpha_fold = None
+                n_viradas_fold = None
+                part_efetiva_fold = None
+                n_efetivo_fold = None
                 if modelo_efetivo == "M1-V":
                     pesos_concurso = np.where(is_virada_treino == 1, 1.0, 0.05).astype(np.float64)
+                    alpha_fold = 0.05
+                    n_viradas_fold = int(np.sum(is_virada_treino == 1))
+                    total = float(np.sum(pesos_concurso))
+                    part_efetiva_fold = float(n_viradas_fold * 1.0 / total) if total > 0 else 0.0
+                    n_efetivo_fold = float((total ** 2) / np.sum(pesos_concurso ** 2)) if total > 0 else 0.0
                 historico = modelo.treinar_mle(
                     dados=dados_treino,
                     epocas=MAX_EPOCHS,
@@ -474,6 +488,10 @@ def treinar_walkforward_modelo(
                         ultimo_concurso_validacao=ultimo_val,
                         hash_dataset=hash_dataset,
                         commit=commit,
+                        alpha=alpha_fold,
+                        n_viradas_treino=n_viradas_fold,
+                        participacao_efetiva_viradas=part_efetiva_fold,
+                        n_efetivo=n_efetivo_fold,
                     )
                 )
         else:

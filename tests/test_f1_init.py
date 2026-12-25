@@ -46,3 +46,51 @@ def test_m2_init_nao_usa_validacao() -> None:
     w2 = m2._w.copy()
 
     np.testing.assert_allclose(w1, w2, rtol=0, atol=1e-12)
+
+
+def test_m1v_alpha005_mesma_proporcao_que_repetir_virada_20x() -> None:
+    # F2: alpha=0.05 => mesmas proporções iniciais que repetir cada Virada 20 vezes.
+    dados = _dados(30, seed=7)
+    is_virada = np.zeros(30, dtype=int)
+    is_virada[3] = 1
+    is_virada[17] = 1
+
+    # contagem ponderada (alpha=0.05)
+    freq_w = np.zeros(60, dtype=np.float64)
+    for row, iv in zip(dados, is_virada):
+        w = 1.0 if iv == 1 else 0.05
+        for d in row:
+            freq_w[int(d)-1] += w
+    p_w = freq_w / freq_w.sum()
+
+    # contagem por repetição (virada repetida 20x)
+    freq_r = np.zeros(60, dtype=np.float64)
+    for row, iv in zip(dados, is_virada):
+        reps = 20 if iv == 1 else 1
+        for _ in range(reps):
+            for d in row:
+                freq_r[int(d)-1] += 1.0
+    p_r = freq_r / freq_r.sum()
+
+    np.testing.assert_allclose(p_w, p_r, rtol=0, atol=1e-12)
+
+
+def test_m1_init_nao_usa_validacao_nem_avaliacao() -> None:
+    # Treino fixo; cauda (validação+avaliação) diferente => init/peso após 1 época iguais.
+    treino = _dados(100, seed=10)
+    val_a = _dados(20, seed=20)
+    aval_a = _dados(30, seed=30)
+    val_b = _dados(20, seed=40)
+    aval_b = _dados(30, seed=50)
+    dados_a = treino + val_a + aval_a
+    dados_b = treino + val_b + aval_b
+
+    m1 = PlackettLuce()
+    m1.treinar_mle(dados=dados_a, epocas=1, paciencia=10, fracao_validacao=50/150, seed=42, verbose=0)
+    w1 = m1._w.copy()
+
+    m2 = PlackettLuce()
+    m2.treinar_mle(dados=dados_b, epocas=1, paciencia=10, fracao_validacao=50/150, seed=42, verbose=0)
+    w2 = m2._w.copy()
+
+    np.testing.assert_allclose(w1, w2, rtol=0, atol=1e-12)

@@ -324,7 +324,7 @@ def _run_one_neural(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm
 
 
 def _run_one(df: pd.DataFrame, combo: dict[str, Any], rep: int, seed_perm: int, seed_modelo: int, log_file: Path | None) -> dict[str, Any]:
-    if combo["modelo"] == "M1":
+    if combo["modelo"] in ("M1", "M1-V"):
         return _run_one_m1(df, combo, rep, seed_perm, seed_modelo, log_file)
     return _run_one_neural(df, combo, rep, seed_perm, seed_modelo, log_file)
 
