@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: mega-virada-m3v
+    runtime: static
+    rootDir: public_app
+    buildCommand: npm ci && npm run build
+    staticPublishPath: dist
+    headers:
+      - path: /model/*
+        name: Cache-Control
+        value: public, max-age=3600
