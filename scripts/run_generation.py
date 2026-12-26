@@ -55,8 +55,8 @@ DEFAULT_SEED: int = 42
 DEFAULT_WINDOW_SIZE: int = 20
 WINDOW_SIZES: tuple[int, ...] = (10, 20, 40)
 
-_MODELOS_NEURAIS: tuple[str, ...] = ("M4", "M5-SET", "M5-CCE")
-_MODELOS_TREINADOS: tuple[str, ...] = ("M1", "M1-V", "M2", "M3", "M4", "M5-SET", "M5-CCE")
+_MODELOS_NEURAIS: tuple[str, ...] = ("M3", "M3-V", "M4", "M5-SET", "M5-CCE")
+_MODELOS_TREINADOS: tuple[str, ...] = ("M1", "M1-V", "M2", "M3", "M3-V", "M4", "M5-SET", "M5-CCE")
 
 
 def construir_parser() -> argparse.ArgumentParser:
@@ -181,16 +181,28 @@ def _carregar_modelo_treinado(
 
     if efetivo == "M4":
         modelo_obj = SeqPLModel(window_size=window_size)
-        modelo_obj._obter_ou_construir_rede().load_weights(str(caminho))
+        modelo_obj._obter_ou_construir_rede()
+        try:
+            modelo_obj._modelo.load_weights(str(caminho))
+        except Exception as exc:
+            raise GenerationError(f"Falha ao carregar checkpoint M4: {exc}") from exc
+        modelo_obj._esta_ajustado = True
         return modelo_obj
 
     if efetivo in ("M5-SET", "M5-CCE"):
         variante = VARIANTE_SET if efetivo == "M5-SET" else VARIANTE_CCE
-        modelo_obj = LSTMSeisCabecas(
-            variante=variante, window_size=window_size
+        meta_path = caminho.with_suffix(caminho.suffix + ".meta.json")
+        if meta_path.exists():
+            try:
+                import json as _json
+                meta = _json.loads(meta_path.read_text(encoding="utf-8"))
+                window_size = int(meta.get("window_size", window_size))
+                # variante meta (se houver) não sobrescreve o nome efetivo
+            except Exception:
+                pass
+        return LSTMSeisCabecas.load(
+            str(caminho), variante=variante, window_size=window_size
         )
-        modelo_obj._obter_ou_construir_rede().load_weights(str(caminho))
-        return modelo_obj
 
     raise GenerationError(
         f"Modelo {modelo} não exige artefato treinado."

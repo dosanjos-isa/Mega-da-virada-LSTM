@@ -64,6 +64,7 @@ MODELOS_GERACAO: Final[tuple[str, ...]] = (
     "M1-V",
     "M2",
     "M3",
+    "M3-V",
     "M4",
     "M5-SET",
     "M5-CCE",
@@ -113,6 +114,11 @@ class GenerationMetadata:
     saturated: bool
     games: list[list[int]]
     temperature: float = 1.0
+    checkpoint: str | None = None
+    janela_inicio: int | None = None
+    janela_fim: int | None = None
+    hash_inferencia_csv: str | None = None
+    alvo_concurso: int | None = None
 
 
 @dataclass
@@ -286,16 +292,26 @@ class Generator:
             if not isinstance(self.model, SeqPLModel):
                 raise GenerationError("M4 exige SeqPLModel.")
             self._exigir_janela()
+            foi_injetado = "_obter_pesos_para_janela" in self.model.__dict__
+            if not foi_injetado and not bool(getattr(self.model, "_esta_ajustado", False)):
+                raise GenerationError(
+                    "M4 n?o est? treinado/carregado. Carregue um checkpoint treinado (sem fallback silencioso)."
+                )
             return
 
         if efetivo in _MODELOS_NEURAIS_POSICIONAIS:
             if not isinstance(self.model, LSTMSeisCabecas):
                 raise GenerationError(
                     f"{self.model_name} exige LSTMSeisCabecas. "
-                    "O M3 é alias explícito de M5-SET (emenda E-001); o "
-                    "produto posicional empírico é o baseline B2a."
+                    "O M3 ? alias expl?cito de M5-SET (emenda E-001); o "
+                    "produto posicional emp?rico ? o baseline B2a."
                 )
             self._exigir_janela()
+            foi_injetado = "_obter_P_para_janela" in self.model.__dict__
+            if not foi_injetado and not bool(getattr(self.model, "_esta_ajustado", False)):
+                raise GenerationError(
+                    f"{self.model_name} n?o est? treinado. Carregue um modelo treinado."
+                )
             return
 
         raise GenerationError(f"Sem rotina de geração para {self.model_name}.")
@@ -384,6 +400,11 @@ class Generator:
         config_hash: str | None = None,
         commit: str | None = None,
         model_hash: str | None = None,
+        checkpoint: str | None = None,
+        janela_inicio: int | None = None,
+        janela_fim: int | None = None,
+        hash_inferencia_csv: str | None = None,
+        alvo_concurso: int | None = None,
     ) -> GenerationResult:
         """Gera K jogos válidos.
 
@@ -439,6 +460,11 @@ class Generator:
             saturated=saturado,
             games=games,
             temperature=self.temperature,
+            checkpoint=checkpoint,
+            janela_inicio=janela_inicio,
+            janela_fim=janela_fim,
+            hash_inferencia_csv=hash_inferencia_csv,
+            alvo_concurso=alvo_concurso,
         )
 
         return GenerationResult(games=games, metadata=metadata)
@@ -694,6 +720,11 @@ def generate_from_model(
     janela_inferencia: Any = None,
     temperature: float = 1.0,
     concurso_alvo: int | None = None,
+    checkpoint: str | None = None,
+    janela_inicio: int | None = None,
+    janela_fim: int | None = None,
+    hash_inferencia_csv: str | None = None,
+    alvo_concurso: int | None = None,
 ) -> GenerationResult:
     """Função de conveniência para gerar jogos com um modelo."""
     generator = Generator(
@@ -711,6 +742,11 @@ def generate_from_model(
         config_hash=config_hash,
         commit=commit,
         model_hash=model_hash,
+        checkpoint=checkpoint,
+        janela_inicio=janela_inicio,
+        janela_fim=janela_fim,
+        hash_inferencia_csv=hash_inferencia_csv,
+        alvo_concurso=alvo_concurso,
     )
 
 
@@ -751,6 +787,7 @@ def save_generation(
         "hash_dataset": result.metadata.dataset_hash,
         "hash_config": result.metadata.config_hash,
         "commit": result.metadata.commit,
+        "checkpoint": result.metadata.checkpoint,
         "seed": result.metadata.seed,
         "estrategia": result.metadata.strategy,
         "K": result.metadata.K,
@@ -758,6 +795,11 @@ def save_generation(
         "tentativas": result.metadata.attempts,
         "saturado": result.metadata.saturated,
         "temperatura": result.metadata.temperature,
+        "janela_inicio": result.metadata.janela_inicio,
+        "janela_fim": result.metadata.janela_fim,
+        "janela": (f"{result.metadata.janela_inicio}-{result.metadata.janela_fim}" if result.metadata.janela_inicio and result.metadata.janela_fim else None),
+        "hash_inferencia_csv": result.metadata.hash_inferencia_csv,
+        "alvo_concurso": result.metadata.alvo_concurso,
         "jogos": _to_json_serializable(result.metadata.games),
     }
 
@@ -766,6 +808,50 @@ def save_generation(
 
     return filepath
 
+
+
+def save_generation_csv(
+    result: GenerationResult,
+    output_dir: Path = Path("artifacts/generations"),
+    *,
+    stem: str | None = None,
+) -> Path:
+    """Salva os jogos gerados em CSV (uma linha por jogo)."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    if stem is None:
+        ts = result.metadata.timestamp.replace(":", "-").replace(".", "-")
+        content_hash = hashlib.sha256(
+            json.dumps(_to_json_serializable(result.games), sort_keys=True).encode()
+        ).hexdigest()[:8]
+        stem = f"{ts}_{content_hash}"
+    filepath = output_dir / f"{stem}.csv"
+    header = ["jogo", "d1", "d2", "d3", "d4", "d5", "d6", "modelo", "seed", "checkpoint", "janela", "hash_inferencia_csv"]
+    lines = [",".join(header)]
+    janela = f"{result.metadata.janela_inicio}-{result.metadata.janela_fim}" if result.metadata.janela_inicio and result.metadata.janela_fim else ""
+    for i, jogo in enumerate(result.games, 1):
+        nums = [str(int(d)) for d in jogo]
+        row = [str(i), *nums, str(result.metadata.model_name), str(result.metadata.seed), str(result.metadata.checkpoint or ""), janela, str(result.metadata.hash_inferencia_csv or "")]
+        lines.append(",".join(row))
+    filepath.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return filepath
+
+
+def export_generation(
+    result: GenerationResult,
+    output_dir: Path = Path("artifacts/generations"),
+    *,
+    formats: tuple[str, ...] = ("json", "csv"),
+) -> dict[str, Path]:
+    """Exporta a gera??o em JSON e/ou CSV. Retorna mapa formato->caminho."""
+    out: dict[str, Path] = {}
+    json_path = None
+    if "json" in formats:
+        json_path = save_generation(result, output_dir)
+        out["json"] = json_path
+    if "csv" in formats:
+        stem = json_path.stem if json_path is not None else None
+        out["csv"] = save_generation_csv(result, output_dir, stem=stem)
+    return out
 
 def load_generation(filepath: Path) -> GenerationResult:
     """Carrega uma geração salva."""
@@ -787,6 +873,11 @@ def load_generation(filepath: Path) -> GenerationResult:
         saturated=data.get("saturated", data.get("saturado", False)),
         games=data.get("games", data.get("jogos", [])),
         temperature=data.get("temperatura", 1.0),
+        checkpoint=data.get("checkpoint"),
+        janela_inicio=data.get("janela_inicio"),
+        janela_fim=data.get("janela_fim"),
+        hash_inferencia_csv=data.get("hash_inferencia_csv"),
+        alvo_concurso=data.get("alvo_concurso"),
     )
 
     return GenerationResult(games=metadata.games, metadata=metadata)

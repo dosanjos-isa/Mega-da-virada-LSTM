@@ -19,6 +19,8 @@ P1-05: implementacao do M5.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from typing import Final
 
 import numpy as np
@@ -117,96 +119,45 @@ class LSTMSeisCabecas:
     def _perda_cce(self, y_true, y_pred):
         """Soma de CCEs das 6 cabecas (pseudo-likelihood, M5-CCE).
 
-        y_true: (batch, k) índices zero-based
-        y_pred: (batch, k, N) probabilidades de cada cabeça
+        y_true: (batch, k) indices zero-based
+        y_pred: (batch, k, N) probabilidades de cada cabeca
+
+        Retorna perda por amostra (batch,), sem reduzir a escalar, para que
+        sample_weight do Keras pondere por sorteio.
         """
-        perda_total = tf.constant(0.0, dtype=tf.float32)
+        y = tf.cast(y_true, tf.int32)
+        perda_total = tf.zeros((tf.shape(y)[0],), dtype=tf.float32)
         for j in range(self._k):
             perda_j = keras.losses.sparse_categorical_crossentropy(
-                y_true[:, j], y_pred[:, j, :]
+                y[:, j], y_pred[:, j, :]
             )
-            perda_total = perda_total + perda_j
-        return tf.reduce_mean(perda_total)
+            perda_total = perda_total + tf.cast(perda_j, tf.float32)
+        return perda_total  # um valor por sorteio
 
     def _perda_conjunto_set(self, y_true, y_pred):
-        """Log-verossimilhança de conjunto (M5-SET).
+        """Log-verossimilhan?a de conjunto (M5-SET).
 
         log P(S) = sum_j log P_j(d_j) - log Z
         onde Z = soma sobre conjuntos crescentes de prod_j P_j(d_j),
         calculado por DP em O(k * N).
 
-        y_true: (batch, k) índices zero-based
-        y_pred: (batch, k, N) probabilidades de cada cabeça
+        y_true: (batch, k) indices zero-based
+        y_pred: (batch, k, N) probabilidades de cada cabeca
+
+        Retorna perda por amostra (batch,), sem reduzir a escalar, para que
+        sample_weight do Keras pondere por sorteio.
         """
-        y_true = tf.cast(y_true, tf.int32)  # garantir int32 para indexação
-        batch_size = tf.shape(y_true)[0]
-        k = self._k
-        N = self._N
-
-        # log P_j(d_j) para cada cabeça e amostra
-        # y_pred: (batch, k, N), y_true: (batch, k)
-        # Obter log P_j(d_j) para cada (amostra, cabeça)
-        indices = tf.stack(
-            [
-                tf.range(batch_size)[:, None] * tf.ones((1, k), dtype=tf.int32),
-                tf.tile(tf.range(k)[None, :], [batch_size, 1]),
-                y_true,
-            ],
-            axis=-1,
-        )  # (batch, k, 3): [batch_idx, head_idx, class_idx]
-
-        log_p_j = tf.math.log(tf.gather_nd(y_pred, indices) + 1e-12)  # (batch, k)
-        soma_log_p_j = tf.reduce_sum(log_p_j, axis=1)  # (batch,)
-
-        # Calcular Z por DP para cada amostra no batch
-        # Z = soma sobre d1<...<dk de prod_j P_j(d_j)
-        # DP: F[j, c] = P_j(c) * soma_{c' < c} F[j-1, c']
-        def _calcular_z_amostra(P_amostra):
-            """Calcula log Z para uma amostra (P tem shape k x N)."""
-            # F[j, c] para j=0..k-1, c=0..N-1
-            F = tf.zeros((k, N), dtype=tf.float32)
-
-            # Cabeça 0: d1 em 1..(N-k+1) -> índice 0..(N-k)
-            max_c0 = N - k
-            mascara_0 = tf.cast(tf.range(N) <= max_c0, tf.float32)
-            F0 = P_amostra[0, :] * mascara_0
-            F = tf.tensor_scatter_nd_update(
-                F,
-                [[0, c] for c in range(N)],
-                F0,
-            )
-
-            # Cabeças 1 a k-1
-            for j in range(1, k):
-                min_c = j
-                max_c = N - (k - j)
-                # Soma cumulativa de F[j-1, :] para obter prefix sums
-                cumsum_prev = tf.concat([[0.0], tf.cumsum(F[j - 1, :])[:-1]], axis=0)
-                # Máscara para c em [min_c, max_c]
-                mascara_j = tf.cast(
-                    (tf.range(N) >= min_c) & (tf.range(N) <= max_c),
-                    tf.float32,
-                )
-                F_j = P_amostra[j, :] * cumsum_prev * mascara_j
-                F = tf.tensor_scatter_nd_update(
-                    F,
-                    [[j, c] for c in range(N)],
-                    F_j,
-                )
-
-            Z = tf.reduce_sum(F[k - 1, :])
-            return tf.math.log(Z + 1e-12)
-
-        log_Z_batch = tf.map_fn(
-            _calcular_z_amostra,
-            y_pred,  # (batch, k, N) - itera sobre a primeira dimensão
-            fn_output_signature=tf.float32,
-        )  # (batch,)
-
-        # log P(S) = sum_j log P_j(d_j) - log Z
-        log_p_conjunto = soma_log_p_j - log_Z_batch  # (batch,)
-
-        return -tf.reduce_mean(log_p_conjunto)
+        y = tf.cast(y_true, tf.int32)
+        k, N = self._k, self._N
+        r = tf.range(N)
+        p = tf.gather(y_pred, y, axis=2, batch_dims=2)
+        soma = tf.reduce_sum(tf.math.log(p + 1e-12), axis=1)
+        F = y_pred[:, 0, :] * tf.cast(r <= N - k, tf.float32)
+        for j in range(1, k):
+            mascara = tf.cast((r >= j) & (r <= N - (k - j)), tf.float32)
+            F = y_pred[:, j, :] * tf.cumsum(F, axis=1, exclusive=True) * mascara
+        log_z = tf.math.log(tf.reduce_sum(F, axis=1) + 1e-12)
+        return -(soma - log_z)  # um valor por sorteio
 
     # ------------------------------------------------------------------
     # Treinamento
@@ -224,6 +175,7 @@ class LSTMSeisCabecas:
         x_val: np.ndarray | None = None,
         y_val: np.ndarray | None = None,
         verbose: int = 1,
+        seed: int | None = None,
     ) -> dict:
         """Treina o modelo M5.
 
@@ -245,6 +197,12 @@ class LSTMSeisCabecas:
         Returns:
             Dicionário com histórico de treino.
         """
+        if seed is not None:
+            try:
+                keras.utils.set_random_seed(int(seed))
+            except Exception:
+                np.random.seed(int(seed))
+                tf.random.set_seed(int(seed))
         modelo = self._obter_ou_construir_rede()
         modelo.optimizer = keras.optimizers.Adam(learning_rate=taxa_aprendizado)
 
@@ -279,37 +237,47 @@ class LSTMSeisCabecas:
             loss=perda,
         )
 
-        # Callback de early stopping
-        early_stop = keras.callbacks.EarlyStopping(
-            monitor="val_loss",
-            patience=paciencia,
-            restore_best_weights=True,
-            mode="min",
-        )
-
-        reduce_lr = keras.callbacks.ReduceLROnPlateau(
-            monitor="val_loss",
-            factor=0.5,
-            patience=5,
-            min_lr=1e-6,
-        )
-
         fit_kwargs: dict = {
             "x": [janelas, alvos_virada],
             "y": alvos_idx,
             "epochs": epocas,
-            "callbacks": [early_stop, reduce_lr],
             "verbose": verbose,
         }
         if sample_weight is not None:
-            fit_kwargs["sample_weight"] = sample_weight
+            sw = np.asarray(sample_weight, dtype=np.float32).reshape(-1)
+            if sw.shape[0] != n:
+                raise LSTMSeisCabecasError(f"sample_weight com tamanho {sw.shape[0]} != n_amostras {n}.")
+            media = float(np.mean(sw))
+            if media <= 0:
+                raise LSTMSeisCabecasError("sample_weight com m?dia <= 0.")
+            fit_kwargs["sample_weight"] = (sw / media).astype(np.float32)
+
+        usar_validacao = (x_val is not None and y_val is not None) or (validacao_split and validacao_split > 0.0)
+        if usar_validacao:
+            early_stop = keras.callbacks.EarlyStopping(
+                monitor="val_loss",
+                patience=paciencia,
+                restore_best_weights=True,
+                mode="min",
+            )
+            reduce_lr = keras.callbacks.ReduceLROnPlateau(
+                monitor="val_loss",
+                factor=0.5,
+                patience=5,
+                min_lr=1e-6,
+            )
+            fit_kwargs["callbacks"] = [early_stop, reduce_lr]
+        else:
+            # Sem valida??o: sem early stopping baseado em val_loss.
+            fit_kwargs["callbacks"] = []
 
         if x_val is not None and y_val is not None:
             # Validacao explicitamente fornecida (exclui Viradas, D-12)
             x_val_static = np.zeros((len(y_val), 1), dtype=np.float32)
             fit_kwargs["validation_data"] = ([x_val, x_val_static], y_val)
-        else:
+        elif validacao_split and validacao_split > 0.0:
             fit_kwargs["validation_split"] = validacao_split
+        # else: sem valida??o (treino final)
 
         historico = modelo.fit(**fit_kwargs)
 
@@ -439,3 +407,55 @@ class LSTMSeisCabecas:
     def rede(self) -> keras.Model | None:
         """Retorna o modelo Keras (se construido)."""
         return self._modelo
+
+    def save(self, filepath: str | Path) -> None:
+        """Salva a rede Keras treinada em disco."""
+        if self._modelo is None:
+            raise LSTMSeisCabecasError("Modelo nao treinado. Chame treinar() primeiro.")
+        Path(filepath).parent.mkdir(parents=True, exist_ok=True)
+        self._modelo.save(str(filepath))
+
+    @classmethod
+    def load(
+        cls,
+        filepath: str | Path,
+        *,
+        variante: str = VARIANTE_SET,
+        num_classes: int = NUM_CLASSES,
+        num_dezenas_jogo: int = NUM_DEZENAS_JOGO,
+        window_size: int = 20,
+    ) -> "LSTMSeisCabecas":
+        """Carrega um artefato Keras salvo e retorna wrapper pronto para infer?ncia."""
+        path = Path(filepath)
+        if not path.exists():
+            raise LSTMSeisCabecasError(f"Artefato n?o encontrado: {path}")
+        obj = cls(
+            variante=variante,
+            num_classes=num_classes,
+            num_dezenas_jogo=num_dezenas_jogo,
+            window_size=window_size,
+        )
+        is_weights = path.name.endswith(".weights.h5") or path.suffix == ".h5"
+        try:
+            if is_weights:
+                obj._obter_ou_construir_rede()
+                obj._modelo.load_weights(str(path))
+            else:
+                obj._modelo = keras.models.load_model(str(path), compile=False)
+        except Exception as exc:
+            raise LSTMSeisCabecasError(f"Falha ao carregar artefato Keras: {exc}") from exc
+        # Inferir shape b?sica do modelo carregado quando poss?vel.
+        try:
+            inp = obj._modelo.inputs[0]
+            if inp is not None and len(inp.shape) >= 3 and inp.shape[1] is not None:
+                obj._window_size = int(inp.shape[1])
+            out = obj._modelo.outputs[0]
+            if out is not None and len(out.shape) == 3:
+                if out.shape[1] is not None:
+                    obj._k = int(out.shape[1])
+                if out.shape[2] is not None:
+                    obj._N = int(out.shape[2])
+        except Exception:
+            pass
+        obj._esta_ajustado = True
+        return obj

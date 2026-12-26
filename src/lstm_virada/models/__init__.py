@@ -37,11 +37,12 @@ MODELOS_DISPONIVEIS: Final[tuple[str, ...]] = (
     "M1-V",
     "M2",
     "M3",
+    "M3-V",
     "M4",
     "M5-SET",
     "M5-CCE",
 )
-ALIASES_MODELO: Final[dict[str, str]] = {"M3": "M5-SET"}
+ALIASES_MODELO: Final[dict[str, str]] = {"M3": "M5-SET", "M3-V": "M5-SET"}
 
 
 def resolver_modelo(modelo_nome: str) -> str:

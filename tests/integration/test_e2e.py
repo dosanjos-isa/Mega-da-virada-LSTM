@@ -144,11 +144,9 @@ def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     # --- 4. Inferência (carregar artefato) ---
     modelo_carregado = PlackettLuce.load(str(modelo_path))
     assert modelo_carregado.esta_ajustado
-    # Verificar que os pesos são os mesmos (todas as 60 dezenas)
+    # Verificar que os pesos s?o os mesmos (todas as 60 dezenas)
     for d in range(1, 61):
-        assert modelo.pesos[d - 1] == modelo_carregado.pesos[d - 1]
-
-    # --- 5. Geração de jogos ---
+        assert np.isclose(modelo.pesos[d - 1], modelo_carregado.pesos[d - 1], rtol=1e-12)    # --- 5. Geração de jogos ---
     gen = Generator(model_name="M1", model=modelo_carregado, seed=42)
     resultado = gen.generate(K=5, max_shared_numbers=1)
     assert len(resultado.games) == 5

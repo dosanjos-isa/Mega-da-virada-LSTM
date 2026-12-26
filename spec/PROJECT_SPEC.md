@@ -1158,6 +1158,18 @@ O pré-registro estatístico foi incorporado a este documento (seções 15, 16, 
 
 **Impacto:** não altera H1/S1–S5, recortes, alfa estatístico, efeito mínimo, nem a exigência de M4 para veredito completo. M1-V é descritivo e fica fora do Holm. Geração única conforme D8 (K=10, seed modelo 0, seed geração 42, diversidade 4).
 
+### Emenda E-006 — LSTM ponderada M3-V (2026-12-25)
+M3-V é o M3 com peso 1 nas Viradas e 0,05 nos regulares (20:1), normalizado para média
+1 no treino. Validação e avaliação sem peso. É exploratório, fora de H1 e do Holm.
+Janela 20, seeds 0 a 9, 100 épocas, paciência 10. Sanidades: rótulos permutados e
+entradas aleatórias, 20 repetições cada; 5 ou mais vitórias reprova. Vazamento
+plantado: delta >= 0,1 e p < 0,001 em 3 seeds. Épocas do treino final = mediana da
+melhor época dos 110 ajustes, arredondada para cima; seed final 0; treino em 1-3074.
+Os concursos 3075-3099 servem só para a janela de geração (3080-3099); foram conferidos
+entre sites de resultados em 25/12/2026, sem consulta direta à Caixa. Antes deste
+registro, um ensaio da seed 0 foi visto na auditoria (melhor época 1 nos 11 anos).
+Nenhum critério mudou por causa dele.
+
 ---
 
 ## 35. Histórico de Decisões Arquiteturais

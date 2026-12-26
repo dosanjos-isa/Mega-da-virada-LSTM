@@ -194,8 +194,9 @@ def test_resolver_modelo_m3_alias_explicito() -> None:
 
     from lstm_virada.models import ALIASES_MODELO, resolver_modelo
 
-    assert ALIASES_MODELO == {"M3": "M5-SET"}
+    assert ALIASES_MODELO == {"M3": "M5-SET", "M3-V": "M5-SET"}
     assert resolver_modelo("M3") == "M5-SET"
+    assert resolver_modelo("M3-V") == "M5-SET"
     assert resolver_modelo("M5-SET") == "M5-SET"
     assert resolver_modelo("M5-CCE") == "M5-CCE"
     assert resolver_modelo("M1") == "M1"

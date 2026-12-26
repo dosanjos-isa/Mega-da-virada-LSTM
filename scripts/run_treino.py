@@ -110,13 +110,13 @@ def salvar_modelo_neural(
     seed: int,
     output_dir: Path,
 ) -> Path:
-    """Salva um modelo neural (M4/M5) em arquivo Keras."""
+    """Salva pesos do modelo neural (M4/M5) + sidecar meta."""
     output_dir.mkdir(parents=True, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    filename = f"{modelo_nome}_seed{seed}_{timestamp}.keras"
+    filename = f"{modelo_nome}_seed{seed}_{timestamp}.weights.h5"
     filepath = output_dir / filename
     rede = modelo._obter_ou_construir_rede()
-    rede.save(str(filepath))
+    rede.save_weights(str(filepath))
     return filepath
 
 
@@ -129,7 +129,7 @@ def main() -> int:
     )
     parser.add_argument(
         "--modelo",
-        choices=["M1", "M1-V", "M2", "M3", "M4", "M5-SET", "M5-CCE"],
+        choices=["M1", "M1-V", "M2", "M3", "M3-V", "M4", "M5-SET", "M5-CCE"],
         default="M1",
         help="Modelo a treinar (padrão: M1)",
     )
@@ -424,52 +424,125 @@ def main() -> int:
                 print(f"  AVISO: modo teste-a para {args.modelo} requer implementação neural dedicada (não executado nesta fase).")
                 break
     elif args.modo == "final":
-        # C7/E-005: M1 ou M1-V, 1-3074, sem validação e sem early stopping.
-        if args.modelo not in ("M1", "M1-V"):
-            raise SystemExit("Modo final (prospectivo 2026) suportado apenas para M1/M1-V (C7/E-005).")
+        # Treino final em 1..N sem valida??o/early stopping (C7/E-005 para estáticos).
+        # Para neurais, produz checkpoint persistente para gera??o din?mica.
         todos_dados = [tuple(int(d) for d in row) for row in dados["dezenas"]]
+        concursos = dados["concursos"]
+        dezenas = dados["dezenas"]
+        is_virada = dados.get("is_virada")
         for seed in seeds:
             np.random.seed(seed)
-            modelo = PlackettLuce()
-            pesos_concurso = None
-            meta_extra = {}
-            if args.modelo == "M1-V":
-                is_v = dados.get("is_virada")
-                pesos_concurso = np.where(is_v == 1, 1.0, 0.05).astype(np.float64)
-                n_vir = int(np.sum(is_v == 1))
-                total = float(np.sum(pesos_concurso))
-                meta_extra = {
-                    "alpha": 0.05,
+            if args.modelo in ("M1", "M1-V", "M2"):
+                modelo = FisherModel() if args.modelo == "M2" else PlackettLuce()
+                pesos_concurso = None
+                meta_extra = {}
+                if args.modelo == "M1-V":
+                    pesos_concurso = np.where(is_virada == 1, 1.0, 0.05).astype(np.float64)
+                    n_vir = int(np.sum(is_virada == 1))
+                    total = float(np.sum(pesos_concurso))
+                    meta_extra = {
+                        "alpha": 0.05,
+                        "n_viradas_treino": n_vir,
+                        "participacao_efetiva_viradas": float(n_vir * 1.0 / total) if total > 0 else 0.0,
+                        "n_efetivo": float((total ** 2) / np.sum(pesos_concurso ** 2)),
+                    }
+                historico = modelo.treinar_mle(
+                    dados=todos_dados,
+                    epocas=args.epocas,
+                    taxa_aprendizado=1e-2,
+                    paciencia=args.epocas,  # sem early stopping
+                    fracao_validacao=0.0,
+                    seed=seed,
+                    verbose=0,
+                    pesos_concurso=pesos_concurso,
+                )
+                filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
+                ep_escolhida = args.epocas
+                meta = {
+                    "finalidade": "final",
+                    "modelo": args.modelo,
+                    "ultimo_concurso_treino": int(concursos.max()),
+                    "ultimo_concurso_validacao": None,
+                    "seed": seed,
+                    "epoca_escolhida": ep_escolhida,
+                    "hash_dataset": dados["hash_dataset"],
+                    "commit": _commit,
+                }
+                meta.update(meta_extra)
+                filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+                print(f"  Salvado: {filepath}")
+            elif args.modelo in ("M3", "M3-V", "M4", "M5-SET", "M5-CCE"):
+                from lstm_virada.models import resolver_modelo, LSTMSeisCabecas, SeqPLModel, VARIANTE_SET, VARIANTE_CCE
+                efetivo = resolver_modelo(args.modelo)
+                window_size = args.window_size
+                # monta janelas em todos os dados (treino final sem valida??o)
+                from lstm_virada.train_walkforward import _criar_janela_treino
+                janelas, alvos = _criar_janela_treino(dezenas, concursos, window_size)
+                if len(janelas) == 0:
+                    raise SystemExit("Sem janelas suficientes para treino neural final.")
+                alpha = 0.05 if args.modelo == "M3-V" else 1.0
+                sample_weight = np.where(is_virada[window_size:] == 1, 1.0, alpha).astype(np.float32)
+                sample_weight = sample_weight[:len(janelas)]
+                if efetivo in ("M5-SET", "M5-CCE"):
+                    variante = VARIANTE_SET if efetivo == "M5-SET" else VARIANTE_CCE
+                    modelo = LSTMSeisCabecas(variante=variante, window_size=window_size)
+                    modelo.treinar(
+                        dados=todos_dados[window_size:],
+                        janelas=janelas,
+                        alvos_virada=is_virada[window_size:window_size+len(janelas)],
+                        epocas=args.epocas,
+                        taxa_aprendizado=1e-3,
+                        paciencia=args.epocas,  # sem early stopping
+                        validacao_split=0.0,
+                        sample_weight=sample_weight,
+                        verbose=1,
+                    )
+                    filepath = salvar_modelo_neural(modelo, args.modelo, seed, output_dir)
+                    meta_extra = {
+                        "variante": variante,
+                        "window_size": window_size,
+                        "alpha": alpha if args.modelo == "M3-V" else None,
+                    }
+                elif efetivo == "M4":
+                    modelo = SeqPLModel(window_size=window_size)
+                    modelo.treinar(
+                        dados=todos_dados[window_size:],
+                        janelas=janelas,
+                        alvos_virada=is_virada[window_size:window_size+len(janelas)],
+                        epocas=args.epocas,
+                        taxa_aprendizado=1e-3,
+                        paciencia=args.epocas,
+                        sample_weight=sample_weight,
+                        verbose=1,
+                    )
+                    filepath = salvar_modelo_neural(modelo, args.modelo, seed, output_dir)
+                    meta_extra = {"window_size": window_size}
+                else:
+                    raise SystemExit(f"Modelo final não suportado: {args.modelo}")
+                n_vir = int(np.sum(is_virada == 1))
+                total = float(np.sum(np.where(is_virada == 1, 1.0, alpha)))
+                meta = {
+                    "finalidade": "final",
+                    "modelo": args.modelo,
+                    "modelo_efetivo": efetivo,
+                    "ultimo_concurso_treino": int(concursos.max()),
+                    "ultimo_concurso_validacao": None,
+                    "seed": seed,
+                    "epoca_escolhida": args.epocas,
+                    "hash_dataset": dados["hash_dataset"],
+                    "commit": _commit,
                     "n_viradas_treino": n_vir,
                     "participacao_efetiva_viradas": float(n_vir * 1.0 / total) if total > 0 else 0.0,
-                    "n_efetivo": float((total ** 2) / np.sum(pesos_concurso ** 2)),
                 }
-            historico = modelo.treinar_mle(
-                dados=todos_dados,
-                epocas=args.epocas,
-                taxa_aprendizado=1e-2,
-                paciencia=args.epocas,  # sem early stopping
-                fracao_validacao=0.0,
-                seed=seed,
-                verbose=0,
-                pesos_concurso=pesos_concurso,
-            )
-            filepath = salvar_modelo_estatico(modelo, args.modelo, seed, output_dir)
-            meta = {
-                "finalidade": "final",
-                "modelo": args.modelo,
-                "ultimo_concurso_treino": int(dados["concursos"].max()),
-                "ultimo_concurso_validacao": None,
-                "seed": seed,
-                "epoca_escolhida": args.epocas,
-                "hash_dataset": dados["hash_dataset"],
-                "commit": _commit,
-            }
-            meta.update(meta_extra)
-            filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
-                json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-            )
-            print(f"  Salvado: {filepath}")
+                meta.update(meta_extra)
+                filepath.with_suffix(filepath.suffix + ".meta.json").write_text(
+                    json.dumps(meta, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+                )
+                print(f"  Salvado: {filepath}")
+            else:
+                raise SystemExit(f"Modo final não suportado para {args.modelo}")
 
     # Salvar resultados do walk-forward em JSON (somente no modo walk-forward)
     if args.modo == "walk-forward":
