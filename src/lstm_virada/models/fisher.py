@@ -225,29 +225,9 @@ class FisherModel:
             - "val_loss": log-verossimilhança negativa media por época (validacao)
             - "melhor_epoca": índice da época com melhor val_loss
         """
-        if self._w is not None:
-            theta_init = np.log(self._w).astype(np.float64)
-        else:
-            # Inicializacao com frequencias empiricas
-            frequencias = np.zeros(self._N, dtype=np.float64)
-            for S in dados:
-                for d in S:
-                    frequencias[int(d) - 1] += 1.0
-            frequencias = np.maximum(frequencias, 1.0)
-            theta_init = np.log(frequencias).astype(np.float64)
-
-        # Aplicar restricao identidade: theta com media zero
-        theta_init = theta_init - np.mean(theta_init)
-
         if seed is not None:
             tf.random.set_seed(seed)
             np.random.seed(seed)
-
-        # Contagem de ocorrencias de cada dezena nos dados
-        contagens = np.zeros(self._N, dtype=np.float64)
-        for S in dados:
-            for d in S:
-                contagens[int(d) - 1] += 1.0
 
         # Converter dados para indices zero-based
         dados_idx = np.array(
@@ -256,12 +236,30 @@ class FisherModel:
 
         n_amostras = len(dados_idx)
 
-        # Split cronologico: ultimo 10% para validacao
-        n_val = max(1, int(n_amostras * fracao_validacao))
+        # Split cronologico: ultimo fracao_validacao para validacao (0 = sem validacao)
+        if fracao_validacao and fracao_validacao > 0:
+            n_val = max(1, int(n_amostras * fracao_validacao))
+        else:
+            n_val = 0
+        n_val = min(n_val, n_amostras - 1) if n_amostras > 1 else 0
         n_treino = n_amostras - n_val
 
         dados_treino_idx = dados_idx[:n_treino]
         dados_val_idx = dados_idx[n_treino:]
+
+        if self._w is not None:
+            theta_init = np.log(self._w).astype(np.float64)
+        else:
+            # Inicializacao com frequencias empiricas (SOMENTE bloco de treino)
+            frequencias = np.zeros(self._N, dtype=np.float64)
+            for row in dados_idx[:n_treino]:
+                for d in row:
+                    frequencias[int(d)] += 1.0
+            frequencias = np.maximum(frequencias, 1.0)
+            theta_init = np.log(frequencias).astype(np.float64)
+
+        # Aplicar restricao identidade: theta com media zero
+        theta_init = theta_init - np.mean(theta_init)
 
         k = self._k
         N = self._N

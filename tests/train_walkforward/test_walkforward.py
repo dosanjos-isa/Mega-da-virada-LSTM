@@ -119,6 +119,7 @@ def _criar_dataset_pequeno(n_concursos: int = 100) -> dict:
 # ==============================================================================
 # 1. Testes que não exigem TensorFlow (estrutura e validações)
 # ==============================================================================
+@pytest.mark.unit
 def test_walkforward_importacao() -> None:
     """P1-06: se TF não estiver disponível, o teste é pulado."""
     if not TF_DISPONIVEL:
@@ -126,6 +127,7 @@ def test_walkforward_importacao() -> None:
     assert treinar_walkforward_modelo is not None
 
 
+@pytest.mark.unit
 def test_walkforward_modelo_invalido() -> None:
     """P1-06: modelo inválido deve lançar erro."""
     if not TF_DISPONIVEL:
@@ -141,6 +143,7 @@ def test_walkforward_modelo_invalido() -> None:
 # ==============================================================================
 # 2. Testes de treino walk-forward por modelo (exigem TF)
 # ==============================================================================
+@pytest.mark.slow
 def test_walkforward_m1() -> None:
     """P1-06: treino walk-forward M1 (Plackett-Luce estático)."""
     if not TF_DISPONIVEL:
@@ -162,6 +165,7 @@ def test_walkforward_m1() -> None:
         assert np.isfinite(fold.loss), f"Perda não finita: {fold.loss}"
 
 
+@pytest.mark.slow
 def test_walkforward_m2() -> None:
     """P1-06: treino walk-forward M2 (Fisher)."""
     if not TF_DISPONIVEL:
@@ -182,6 +186,25 @@ def test_walkforward_m2() -> None:
         assert np.isfinite(fold.loss)
 
 
+@pytest.mark.unit
+def test_resolver_modelo_m3_alias_explicito() -> None:
+    """E-001: M3 resolve explicitamente para M5-SET; nomes inválidos falham."""
+    if not TF_DISPONIVEL:
+        pytest.skip("TensorFlow não instalado")
+
+    from lstm_virada.models import ALIASES_MODELO, resolver_modelo
+
+    assert ALIASES_MODELO == {"M3": "M5-SET", "M3-V": "M5-SET"}
+    assert resolver_modelo("M3") == "M5-SET"
+    assert resolver_modelo("M3-V") == "M5-SET"
+    assert resolver_modelo("M5-SET") == "M5-SET"
+    assert resolver_modelo("M5-CCE") == "M5-CCE"
+    assert resolver_modelo("M1") == "M1"
+    with pytest.raises(ValueError, match="não suportado"):
+        resolver_modelo("M9")
+
+
+@pytest.mark.slow
 def test_walkforward_m3_set() -> None:
     """P1-06: treino walk-forward M3 (Produto Posicional, variante SET)."""
     if not TF_DISPONIVEL:
@@ -198,10 +221,16 @@ def test_walkforward_m3_set() -> None:
     assert resultado is not None
     assert hasattr(resultado, "fold_results")
     assert len(resultado.fold_results) > 0
+    # M3 é o nome canônico; a implementação resolvida é M5-SET (variante "set").
+    # PositionalModel não possui "variante", logo variacao="set" prova que a
+    # arquitetura efetiva é a LSTM de 6 cabeças.
+    assert resultado.modelo_nome == "M3"
     for fold in resultado.fold_results:
+        assert fold.variacao == "set"
         assert np.isfinite(fold.loss)
 
 
+@pytest.mark.slow
 def test_walkforward_m5_set() -> None:
     """P1-06: treino walk-forward M5-SET (LSTM 6 cabeças, likelihood de conjunto)."""
     if not TF_DISPONIVEL:
@@ -218,10 +247,13 @@ def test_walkforward_m5_set() -> None:
     assert resultado is not None
     assert hasattr(resultado, "fold_results")
     assert len(resultado.fold_results) > 0
+    assert resultado.modelo_nome == "M5-SET"
     for fold in resultado.fold_results:
+        assert fold.variacao == "set"
         assert np.isfinite(fold.loss)
 
 
+@pytest.mark.slow
 def test_walkforward_causalidade_respeitada() -> None:
     """P1-06: treino walk-forward deve respeitar causalidade (treino < alvo)."""
     if not TF_DISPONIVEL:
@@ -245,6 +277,7 @@ def test_walkforward_causalidade_respeitada() -> None:
         )
 
 
+@pytest.mark.slow
 def test_walkforward_max_epochs() -> None:
     """P1-06: max_epochs deve ser respeitado (100 por padrão, ou menos com early stopping)."""
     if not TF_DISPONIVEL:
@@ -265,6 +298,7 @@ def test_walkforward_max_epochs() -> None:
         )
 
 
+@pytest.mark.slow
 def test_walkforward_10_seeds() -> None:
     """P1-06: modelos neurais devem usar 10 seeds."""
     if not TF_DISPONIVEL:

@@ -105,6 +105,7 @@ def _validar_jogo(jogo: list[int], N: int = 60, k: int = 6) -> None:
 # ==============================================================================
 # Teste end-to-end
 # ==============================================================================
+@pytest.mark.integration
 @pytest.mark.skipif(not TF_DISPONIVEL, reason="TensorFlow não instalado")
 def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     """Executa o pipeline completo: treino → salvamento → carregamento → geração."""
@@ -143,11 +144,9 @@ def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     # --- 4. Inferência (carregar artefato) ---
     modelo_carregado = PlackettLuce.load(str(modelo_path))
     assert modelo_carregado.esta_ajustado
-    # Verificar que os pesos são os mesmos (todas as 60 dezenas)
+    # Verificar que os pesos s?o os mesmos (todas as 60 dezenas)
     for d in range(1, 61):
-        assert modelo.pesos[d - 1] == modelo_carregado.pesos[d - 1]
-
-    # --- 5. Geração de jogos ---
+        assert np.isclose(modelo.pesos[d - 1], modelo_carregado.pesos[d - 1], rtol=1e-12)    # --- 5. Geração de jogos ---
     gen = Generator(model_name="M1", model=modelo_carregado, seed=42)
     resultado = gen.generate(K=5, max_shared_numbers=1)
     assert len(resultado.games) == 5
@@ -172,6 +171,7 @@ def test_e2e_pipeline_completo(tmp_path: Path) -> None:
     print("E2E: pipeline completo executado com sucesso!")
 
 
+@pytest.mark.integration
 def test_e2e_geracao_uniforme_sem_tf(tmp_path: Path) -> None:
     """Teste de geração uniforme que não requer TensorFlow."""
     from lstm_virada.generation import Generator

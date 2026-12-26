@@ -1,5 +1,26 @@
 # LSTM para a Mega da Virada
 
+> **Produto atual (2026):** gerador estático M3-V em `public_app/` (Render Static Site) + gerador local Python/CLI.  
+> Docs: `MODEL_CARD.md` · `docs/ARQUITETURA.md` · `docs/GOVERNANCA_LIMPEZA.md` · `docs/PUBLICACAO_RENDER.md` · `docs/GERADOR_DINAMICO.md`  
+> **Limitação:** experimental/independente; sem evidência de vantagem preditiva sobre jogos aleatórios.
+
+## Produto público (M3-V)
+- App estático: `public_app/` (Vite+React+TS). Build: `npm ci && npm run build` em `public_app/`. Publicação: `render.yaml` (Render Static Site).
+- O app usa somente `public_app/public/model/m3v_distribution_3080_3099.json` (distribuição 6x60 pré-computada). Sem backend/Python em runtime.
+- Exportação da distribuição (ambiente Python): `python scripts/export_m3v_distribution.py`.
+
+## Mapa do repositório (resumo)
+- `src/lstm_virada/` — código científico (dados/modelos/treino/geração)
+- `scripts/` — treino, geração, exportação, diagnósticos
+- `tests/` — testes Python
+- `data/` — dados congelados/inferência
+- `artifacts/prospectivo_2026/` — prospectivo congelado (não alterar)
+- `artifacts/lstm_m3v/` — checkpoint/artefatos M3-V (local, ignorado no git)
+- `public_app/` — produto público estático
+- `docs/` — arquitetura, governança, publicação, gerador dinâmico
+- `spec/PROJECT_SPEC.md` — metodologia
+
+
 Bem-vindo ao projeto **LSTM Mega da Virada**. Este é um experimento reproduzível para testar, de forma estatisticamente honesta, se existe sinal preditivo nos sorteios da Mega-Sena e da Mega da Virada, e usar esse processo para gerar jogos válidos de seis dezenas.
 
 > **⚠️ Alerta Ético e Científico:** Sorteios lotéricos são desenhados para serem processos i.i.d. (independentes e identicamente distribuídos). **Não há garantia de que um modelo neural extraia sinal preditivo persistente nem garantia de retorno financeiro.** O objetivo do projeto é a excelência de engenharia de software (SDD), reprodutibilidade e honestidade estatística — a conclusão "sem evidência de sinal" é um resultado científico válido e esperado.
@@ -199,7 +220,7 @@ $$P_{\text{M2}}(S) = \frac{\prod_{i \in S} w_i}{e_6(w)}, \qquad e_6(w) = \sum_{|
 
 ### 5.4. M3, M4, M5 — Modelos neurais (ablações)
 
-- **M3** — Produto posicional normalizado por $Z$. É a formalização correta da LSTM de 6 cabeças quando normalizada por $Z$, mas não modela dependência entre posições (as seis cabeças são independentes).
+- **M3** — Produto posicional normalizado por $Z$. É a formalização correta da LSTM de 6 cabeças quando normalizada por $Z$, mas não modela dependência entre posições (as seis cabeças são independentes). Por decisão registrada na **emenda E-001** (`spec/PROJECT_SPEC.md` §34), **M3 e M5-SET são o mesmo modelo**: "M3" é o nome canônico da hipótese S1 e "M5-SET" identifica a arquitetura/variante. O produto posicional empírico com suavização Laplace é o baseline **B2a**, não um M3 separado.
 - **M4** — PL Neural Sequencial. Modela dependência entre posições mas tem custo de $720 \times 6$ avaliações de rede por concurso, inviável para 3.074 concursos sem orçamento computacional significativo.
 - **M5** — LSTM de 6 cabeças. Mantida como ablação. Não é Plackett–Luce (não condiciona no prefixo de dezenas já escolhidas). Tem duas variantes:
   - **M5-SET** (likelihood de conjunto): treinada com $-\sum_j \log P_{t,j}(d_{t,j}) + \log Z_t$, comparável a M1/B2b por NLL de conjunto.
@@ -310,15 +331,38 @@ A geração de jogos é um **experimento estatístico**, não uma recomendação
 2. Essas probabilidades são usadas para amostrar dezenas sem repetição, respeitando a ordem crescente ($d_1 < d_2 < \dots < d_6$).
 3. Um filtro de diversidade (`max_shared_numbers`) pode ser aplicado para evitar jogos muito similares na mesma rodada.
 
+O amostrador depende da definição do modelo (spec §21): amostragem *backward* exata
+pelo DP posicional para M3/M5 e B2a; Plackett–Luce sequencial para M1/B2b e para M4
+(condicionada no prefixo); recursiva exata de Fisher para M2; uniforme para M0/B0.
+Modelos pontuais (B1, B3) produzem **um** conjunto e sinalizam `saturated = true`
+quando `K > 1`.
+
 ### 8.2. Comandos de geração
 
 ```bash
 # WSL2 (GPU/CUDA)
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh
-python scripts/run_generation.py --modelo M1 --K 10 --seed 42 --diversidade 4
+
+# Baselines (não exigem artefato treinado)
+python scripts/run_generation.py --modelo B2a --K 10 --seed 42 --diversidade 4
+
+# Modelos treinados (M1-M5): exigem o artefato salvo por scripts/run_treino.py
+# .json para M1/M2, .keras para M3/M4/M5
+python scripts/run_generation.py --modelo M1 \
+    --artefato-modelo artifacts/modelos/M1_seed42_<timestamp>.json --K 10
+python scripts/run_generation.py --modelo M5-SET \
+    --artefato-modelo artifacts/modelos/M5-SET_seed42_<timestamp>.keras \
+    --window-size 20 --temperatura 1.0
+
 deactivate
 ```
+
+A geração **não** cria pesos não treinados: sem `--artefato-modelo`, modelos M1-M5
+terminam com erro explícito (`exit 2`). A temperatura `T` só é aceita onde tem
+definição matemática (famílias de pesos e posicional); `M0`, `B0`, `B1` e `B3`
+exigem `T = 1`. `--temperatura` nunca é ignorado: se não for aplicável ao modelo,
+o comando falha com `exit 2`.
 
 ### 8.3. Manifesto de geração
 
@@ -392,7 +436,7 @@ O WSL2 permite aceleração por GPU NVIDIA via CUDA para treinamento de modelos 
 
 ```bash
 # 1. Dentro do WSL, ativar o venv dedicado
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh   # define LD_LIBRARY_PATH para CUDA
 
 # 2. Verificar se a GPU foi detectada pelo TensorFlow
@@ -407,14 +451,14 @@ deactivate
 
 O script `scripts/configurar_venv_wsl_gpu_native.sh` documenta como criar este venv do zero (instala TensorFlow + bibliotecas CUDA via pip, sem depender de `apt`).
 
-> **Nota:** O caminho `/home/<usuario>/.venv-treino-wsl/bin/activate` é um exemplo. Substitua `<usuario>` pelo seu usuário no WSL. O ambiente deve ser criado no disco nativo do WSL para evitar lentidão com arquivos em OneDrive.
+> **Nota:** O caminho `/home/<usuario>/.venvs/mega-virada-gpu/bin/activate` é o ambiente oficial. O ambiente deve ser criado no disco nativo do WSL para evitar lentidão com arquivos em OneDrive.
 
 ### 10.3 Verificação de GPU
 
 Para confirmar que o TensorFlow está usando a GPU no WSL:
 
 ```bash
-source /home/<usuario>/.venv-treino-wsl/bin/activate
+source /home/<usuario>/.venvs/mega-virada-gpu/bin/activate
 source scripts/activar_treino_wsl.sh
 python scripts/check_gpu.py
 ```

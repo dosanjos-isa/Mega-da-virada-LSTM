@@ -1,0 +1,14 @@
+{
+  "finalidade": "final",
+  "modelo": "M1-V",
+  "ultimo_concurso_treino": 3074,
+  "ultimo_concurso_validacao": null,
+  "seed": 0,
+  "epoca_escolhida": 6,
+  "hash_dataset": "d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d",
+  "commit": "8b492bd5c043cdfc51c7ef3c3a52c2099e381310",
+  "alpha": 0.05,
+  "n_viradas_treino": 17,
+  "participacao_efetiva_viradas": 0.1000883132175449,
+  "n_efetivo": 1170.701937709242
+}

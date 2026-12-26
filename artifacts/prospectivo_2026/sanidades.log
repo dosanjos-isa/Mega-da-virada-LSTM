@@ -1,0 +1,134 @@
+=== SANIDADE C6 GRUPO A ===
+clone=/home/matheus_pinheiro/mega_virada_sanidade_c6
+commit=3a8dbb0f7f29b0aca8c6ecd67cca3c48f4f500c4
+dataset_hash=d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d
+output_dir=artifacts/sanidade_c6_grupo_A
+lstm_virada.__file__=/home/matheus_pinheiro/mega_virada_sanidade_c6/src/lstm_virada/__init__.py
+[2026-12-26T00:26:35.333080+00:00] Sanidade C6 iniciando. hash_dataset=d040c0d07b3122e34b2f5d21f44ee1123aa3561229875df6e9c67216d971b46d commit=3a8dbb0f7f29b0aca8c6ecd67cca3c48f4f500c4 config_hash=a4f561fb14fee0273dd46ca56de25709d6824c6dd0cb2e2acbca7820d93e83c3
+[2026-12-26T00:26:35.333291+00:00] Blocos: treino<= 1870, val 1871-2170, eval 2171-2470 (sem Viradas)
+[2026-12-26T00:26:35.333422+00:00] Combo M1_rotulos_permutados: 0/20 reps já salvas (retomada).
+[2026-12-26T00:26:35.333481+00:00] Combo M1_rotulos_permutados rep 1/20 INICIO (seed_perm=1000, seed_modelo=0)
+[2026-12-26T00:27:09.628900+00:00] M1_rotulos_permutados rep=0 seed_perm=1000 seed_modelo=0 epocas=14 tempo_s=34.29
+[2026-12-26T00:27:10.020446+00:00] Combo M1_rotulos_permutados rep 1/20 FIM vence=False delta_medio=0.008540 p=0.165914 | progresso 1/40 ETA_s=1353
+[2026-12-26T00:27:10.020560+00:00] Combo M1_rotulos_permutados rep 2/20 INICIO (seed_perm=1001, seed_modelo=1)
+[2026-12-26T00:27:41.319966+00:00] M1_rotulos_permutados rep=1 seed_perm=1001 seed_modelo=1 epocas=15 tempo_s=31.29
+[2026-12-26T00:27:41.716213+00:00] Combo M1_rotulos_permutados rep 2/20 FIM vence=False delta_medio=-0.011535 p=0.757319 | progresso 2/40 ETA_s=1261
+[2026-12-26T00:27:41.716304+00:00] Combo M1_rotulos_permutados rep 3/20 INICIO (seed_perm=1002, seed_modelo=2)
+[2026-12-26T00:28:14.242845+00:00] M1_rotulos_permutados rep=2 seed_perm=1002 seed_modelo=2 epocas=15 tempo_s=32.52
+[2026-12-26T00:28:14.661562+00:00] Combo M1_rotulos_permutados rep 3/20 FIM vence=False delta_medio=-0.007360 p=0.694511 | progresso 3/40 ETA_s=1225
+[2026-12-26T00:28:14.661651+00:00] Combo M1_rotulos_permutados rep 4/20 INICIO (seed_perm=1003, seed_modelo=3)
+[2026-12-26T00:28:50.246598+00:00] M1_rotulos_permutados rep=3 seed_perm=1003 seed_modelo=3 epocas=16 tempo_s=35.58
+[2026-12-26T00:28:50.742036+00:00] Combo M1_rotulos_permutados rep 4/20 FIM vence=False delta_medio=-0.011899 p=0.794439 | progresso 4/40 ETA_s=1219
+[2026-12-26T00:28:50.742130+00:00] Combo M1_rotulos_permutados rep 5/20 INICIO (seed_perm=1004, seed_modelo=4)
+[2026-12-26T00:29:24.664925+00:00] M1_rotulos_permutados rep=4 seed_perm=1004 seed_modelo=4 epocas=15 tempo_s=33.92
+[2026-12-26T00:29:25.086628+00:00] Combo M1_rotulos_permutados rep 5/20 FIM vence=False delta_medio=-0.001454 p=0.314299 | progresso 5/40 ETA_s=1188
+[2026-12-26T00:29:25.086781+00:00] Combo M1_rotulos_permutados rep 6/20 INICIO (seed_perm=1005, seed_modelo=5)
+[2026-12-26T00:29:55.368152+00:00] M1_rotulos_permutados rep=5 seed_perm=1005 seed_modelo=5 epocas=14 tempo_s=30.28
+[2026-12-26T00:29:55.709901+00:00] Combo M1_rotulos_permutados rep 6/20 FIM vence=False delta_medio=0.008370 p=0.218074 | progresso 6/40 ETA_s=1135
+[2026-12-26T00:29:55.709993+00:00] Combo M1_rotulos_permutados rep 7/20 INICIO (seed_perm=1006, seed_modelo=6)
+[2026-12-26T00:30:24.152881+00:00] M1_rotulos_permutados rep=6 seed_perm=1006 seed_modelo=6 epocas=15 tempo_s=28.44
+[2026-12-26T00:30:24.511712+00:00] Combo M1_rotulos_permutados rep 7/20 FIM vence=False delta_medio=-0.003332 p=0.449102 | progresso 7/40 ETA_s=1080
+[2026-12-26T00:30:24.511799+00:00] Combo M1_rotulos_permutados rep 8/20 INICIO (seed_perm=1007, seed_modelo=7)
+[2026-12-26T00:30:56.076563+00:00] M1_rotulos_permutados rep=7 seed_perm=1007 seed_modelo=7 epocas=15 tempo_s=31.56
+[2026-12-26T00:30:56.415579+00:00] Combo M1_rotulos_permutados rep 8/20 FIM vence=False delta_medio=-0.003376 p=0.410672 | progresso 8/40 ETA_s=1044
+[2026-12-26T00:30:56.415661+00:00] Combo M1_rotulos_permutados rep 9/20 INICIO (seed_perm=1008, seed_modelo=8)
+[2026-12-26T00:31:26.884704+00:00] M1_rotulos_permutados rep=8 seed_perm=1008 seed_modelo=8 epocas=15 tempo_s=30.47
+[2026-12-26T00:31:27.239280+00:00] Combo M1_rotulos_permutados rep 9/20 FIM vence=False delta_medio=-0.015465 p=0.83459 | progresso 9/40 ETA_s=1005
+[2026-12-26T00:31:27.239372+00:00] Combo M1_rotulos_permutados rep 10/20 INICIO (seed_perm=1009, seed_modelo=9)
+[2026-12-26T00:31:54.714312+00:00] M1_rotulos_permutados rep=9 seed_perm=1009 seed_modelo=9 epocas=15 tempo_s=27.47
+[2026-12-26T00:31:55.049966+00:00] Combo M1_rotulos_permutados rep 10/20 FIM vence=False delta_medio=-0.000905 p=0.515213 | progresso 10/40 ETA_s=959
+[2026-12-26T00:31:55.050141+00:00] Combo M1_rotulos_permutados rep 11/20 INICIO (seed_perm=1010, seed_modelo=10)
+[2026-12-26T00:32:26.368786+00:00] M1_rotulos_permutados rep=10 seed_perm=1010 seed_modelo=10 epocas=15 tempo_s=31.31
+[2026-12-26T00:32:26.697358+00:00] Combo M1_rotulos_permutados rep 11/20 FIM vence=False delta_medio=-0.005000 p=0.50202 | progresso 11/40 ETA_s=926
+[2026-12-26T00:32:26.697441+00:00] Combo M1_rotulos_permutados rep 12/20 INICIO (seed_perm=1011, seed_modelo=11)
+[2026-12-26T00:32:57.100608+00:00] M1_rotulos_permutados rep=11 seed_perm=1011 seed_modelo=11 epocas=14 tempo_s=30.40
+[2026-12-26T00:32:57.432408+00:00] Combo M1_rotulos_permutados rep 12/20 FIM vence=False delta_medio=-0.005273 p=0.466777 | progresso 12/40 ETA_s=892
+[2026-12-26T00:32:57.432490+00:00] Combo M1_rotulos_permutados rep 13/20 INICIO (seed_perm=1012, seed_modelo=12)
+[2026-12-26T00:33:28.843858+00:00] M1_rotulos_permutados rep=12 seed_perm=1012 seed_modelo=12 epocas=17 tempo_s=31.41
+[2026-12-26T00:33:29.175925+00:00] Combo M1_rotulos_permutados rep 13/20 FIM vence=False delta_medio=-0.031219 p=0.991249 | progresso 13/40 ETA_s=860
+[2026-12-26T00:33:29.176026+00:00] Combo M1_rotulos_permutados rep 14/20 INICIO (seed_perm=1013, seed_modelo=13)
+[2026-12-26T00:33:59.223820+00:00] M1_rotulos_permutados rep=13 seed_perm=1013 seed_modelo=13 epocas=15 tempo_s=30.04
+[2026-12-26T00:33:59.562019+00:00] Combo M1_rotulos_permutados rep 14/20 FIM vence=False delta_medio=-0.021370 p=0.947588 | progresso 14/40 ETA_s=825
+[2026-12-26T00:33:59.562106+00:00] Combo M1_rotulos_permutados rep 15/20 INICIO (seed_perm=1014, seed_modelo=14)
+[2026-12-26T00:34:35.169388+00:00] M1_rotulos_permutados rep=14 seed_perm=1014 seed_modelo=14 epocas=31 tempo_s=35.60
+[2026-12-26T00:34:35.511546+00:00] Combo M1_rotulos_permutados rep 15/20 FIM vence=False delta_medio=-0.022862 p=0.929403 | progresso 15/40 ETA_s=800
+[2026-12-26T00:34:35.511639+00:00] Combo M1_rotulos_permutados rep 16/20 INICIO (seed_perm=1015, seed_modelo=15)
+[2026-12-26T00:35:05.422769+00:00] M1_rotulos_permutados rep=15 seed_perm=1015 seed_modelo=15 epocas=15 tempo_s=29.91
+[2026-12-26T00:35:05.742148+00:00] Combo M1_rotulos_permutados rep 16/20 FIM vence=False delta_medio=0.003731 p=0.290514 | progresso 16/40 ETA_s=766
+[2026-12-26T00:35:05.742234+00:00] Combo M1_rotulos_permutados rep 17/20 INICIO (seed_perm=1016, seed_modelo=16)
+[2026-12-26T00:35:36.119215+00:00] M1_rotulos_permutados rep=16 seed_perm=1016 seed_modelo=16 epocas=16 tempo_s=30.37
+[2026-12-26T00:35:36.432125+00:00] Combo M1_rotulos_permutados rep 17/20 FIM vence=False delta_medio=-0.024971 p=0.978424 | progresso 17/40 ETA_s=732
+[2026-12-26T00:35:36.432212+00:00] Combo M1_rotulos_permutados rep 18/20 INICIO (seed_perm=1017, seed_modelo=17)
+[2026-12-26T00:36:05.380296+00:00] M1_rotulos_permutados rep=17 seed_perm=1017 seed_modelo=17 epocas=15 tempo_s=28.94
+[2026-12-26T00:36:05.684385+00:00] Combo M1_rotulos_permutados rep 18/20 FIM vence=False delta_medio=-0.019080 p=0.932629 | progresso 18/40 ETA_s=697
+[2026-12-26T00:36:05.684469+00:00] Combo M1_rotulos_permutados rep 19/20 INICIO (seed_perm=1018, seed_modelo=18)
+[2026-12-26T00:36:33.993529+00:00] M1_rotulos_permutados rep=18 seed_perm=1018 seed_modelo=18 epocas=14 tempo_s=28.31
+[2026-12-26T00:36:34.299196+00:00] Combo M1_rotulos_permutados rep 19/20 FIM vence=False delta_medio=-0.019701 p=0.92357 | progresso 19/40 ETA_s=662
+[2026-12-26T00:36:34.299274+00:00] Combo M1_rotulos_permutados rep 20/20 INICIO (seed_perm=1019, seed_modelo=19)
+[2026-12-26T00:37:06.689799+00:00] M1_rotulos_permutados rep=19 seed_perm=1019 seed_modelo=19 epocas=15 tempo_s=32.39
+[2026-12-26T00:37:07.001052+00:00] Combo M1_rotulos_permutados rep 20/20 FIM vence=False delta_medio=-0.008602 p=0.555969 | progresso 20/40 ETA_s=632
+[2026-12-26T00:37:07.001869+00:00] Combo M1_rotulos_permutados RESUMO vitorias=0/20 falhou=False
+[2026-12-26T00:37:07.002141+00:00] Combo M1-V_rotulos_permutados: 0/20 reps já salvas (retomada).
+[2026-12-26T00:37:07.002266+00:00] Combo M1-V_rotulos_permutados rep 1/20 INICIO (seed_perm=1000, seed_modelo=0)
+[2026-12-26T00:37:42.265383+00:00] M1-V_rotulos_permutados rep=0 seed_perm=1000 seed_modelo=0 epocas=15 tempo_s=35.26
+[2026-12-26T00:37:42.583795+00:00] Combo M1-V_rotulos_permutados rep 1/20 FIM vence=False delta_medio=-0.022184 p=0.95279 | progresso 21/40 ETA_s=604
+[2026-12-26T00:37:42.583887+00:00] Combo M1-V_rotulos_permutados rep 2/20 INICIO (seed_perm=1001, seed_modelo=1)
+[2026-12-26T00:38:12.767793+00:00] M1-V_rotulos_permutados rep=1 seed_perm=1001 seed_modelo=1 epocas=16 tempo_s=30.18
+[2026-12-26T00:38:13.086706+00:00] Combo M1-V_rotulos_permutados rep 2/20 FIM vence=False delta_medio=-0.033978 p=0.991006 | progresso 22/40 ETA_s=571
+[2026-12-26T00:38:13.086803+00:00] Combo M1-V_rotulos_permutados rep 3/20 INICIO (seed_perm=1002, seed_modelo=2)
+[2026-12-26T00:38:43.190962+00:00] M1-V_rotulos_permutados rep=2 seed_perm=1002 seed_modelo=2 epocas=15 tempo_s=30.10
+[2026-12-26T00:38:43.505469+00:00] Combo M1-V_rotulos_permutados rep 3/20 FIM vence=False delta_medio=-0.040138 p=0.99534 | progresso 23/40 ETA_s=538
+[2026-12-26T00:38:43.505557+00:00] Combo M1-V_rotulos_permutados rep 4/20 INICIO (seed_perm=1003, seed_modelo=3)
+[2026-12-26T00:39:18.613170+00:00] M1-V_rotulos_permutados rep=3 seed_perm=1003 seed_modelo=3 epocas=24 tempo_s=35.10
+[2026-12-26T00:39:18.925294+00:00] Combo M1-V_rotulos_permutados rep 4/20 FIM vence=False delta_medio=-0.022522 p=0.911575 | progresso 24/40 ETA_s=509
+[2026-12-26T00:39:18.925381+00:00] Combo M1-V_rotulos_permutados rep 5/20 INICIO (seed_perm=1004, seed_modelo=4)
+[2026-12-26T00:39:52.660543+00:00] M1-V_rotulos_permutados rep=4 seed_perm=1004 seed_modelo=4 epocas=15 tempo_s=33.73
+[2026-12-26T00:39:52.965554+00:00] Combo M1-V_rotulos_permutados rep 5/20 FIM vence=False delta_medio=-0.014909 p=0.790381 | progresso 25/40 ETA_s=479
+[2026-12-26T00:39:52.965660+00:00] Combo M1-V_rotulos_permutados rep 6/20 INICIO (seed_perm=1005, seed_modelo=5)
+[2026-12-26T00:40:25.396883+00:00] M1-V_rotulos_permutados rep=5 seed_perm=1005 seed_modelo=5 epocas=15 tempo_s=32.43
+[2026-12-26T00:40:25.705201+00:00] Combo M1-V_rotulos_permutados rep 6/20 FIM vence=False delta_medio=-0.004634 p=0.63659 | progresso 26/40 ETA_s=447
+[2026-12-26T00:40:25.705299+00:00] Combo M1-V_rotulos_permutados rep 7/20 INICIO (seed_perm=1006, seed_modelo=6)
+[2026-12-26T00:41:01.020277+00:00] M1-V_rotulos_permutados rep=6 seed_perm=1006 seed_modelo=6 epocas=16 tempo_s=35.31
+[2026-12-26T00:41:01.332608+00:00] Combo M1-V_rotulos_permutados rep 7/20 FIM vence=False delta_medio=-0.025112 p=0.952121 | progresso 27/40 ETA_s=417
+[2026-12-26T00:41:01.332711+00:00] Combo M1-V_rotulos_permutados rep 8/20 INICIO (seed_perm=1007, seed_modelo=7)
+[2026-12-26T00:41:31.926043+00:00] M1-V_rotulos_permutados rep=7 seed_perm=1007 seed_modelo=7 epocas=24 tempo_s=30.59
+[2026-12-26T00:41:32.246746+00:00] Combo M1-V_rotulos_permutados rep 8/20 FIM vence=False delta_medio=-0.009616 p=0.699932 | progresso 28/40 ETA_s=384
+[2026-12-26T00:41:32.246826+00:00] Combo M1-V_rotulos_permutados rep 9/20 INICIO (seed_perm=1008, seed_modelo=8)
+[2026-12-26T00:42:04.259109+00:00] M1-V_rotulos_permutados rep=8 seed_perm=1008 seed_modelo=8 epocas=16 tempo_s=32.01
+[2026-12-26T00:42:04.578020+00:00] Combo M1-V_rotulos_permutados rep 9/20 FIM vence=False delta_medio=-0.040113 p=0.994468 | progresso 29/40 ETA_s=352
+[2026-12-26T00:42:04.578100+00:00] Combo M1-V_rotulos_permutados rep 10/20 INICIO (seed_perm=1009, seed_modelo=9)
+[2026-12-26T00:42:36.547461+00:00] M1-V_rotulos_permutados rep=9 seed_perm=1009 seed_modelo=9 epocas=15 tempo_s=31.96
+[2026-12-26T00:42:36.861988+00:00] Combo M1-V_rotulos_permutados rep 10/20 FIM vence=False delta_medio=-0.016380 p=0.81654 | progresso 30/40 ETA_s=321
+[2026-12-26T00:42:36.862066+00:00] Combo M1-V_rotulos_permutados rep 11/20 INICIO (seed_perm=1010, seed_modelo=10)
+[2026-12-26T00:43:09.227885+00:00] M1-V_rotulos_permutados rep=10 seed_perm=1010 seed_modelo=10 epocas=15 tempo_s=32.36
+[2026-12-26T00:43:09.549672+00:00] Combo M1-V_rotulos_permutados rep 11/20 FIM vence=False delta_medio=-0.026965 p=0.932892 | progresso 31/40 ETA_s=289
+[2026-12-26T00:43:09.549772+00:00] Combo M1-V_rotulos_permutados rep 12/20 INICIO (seed_perm=1011, seed_modelo=11)
+[2026-12-26T00:43:44.053678+00:00] M1-V_rotulos_permutados rep=11 seed_perm=1011 seed_modelo=11 epocas=15 tempo_s=34.50
+[2026-12-26T00:43:44.372310+00:00] Combo M1-V_rotulos_permutados rep 12/20 FIM vence=False delta_medio=-0.022530 p=0.933417 | progresso 32/40 ETA_s=257
+[2026-12-26T00:43:44.372394+00:00] Combo M1-V_rotulos_permutados rep 13/20 INICIO (seed_perm=1012, seed_modelo=12)
+[2026-12-26T00:44:22.229800+00:00] M1-V_rotulos_permutados rep=12 seed_perm=1012 seed_modelo=12 epocas=15 tempo_s=37.85
+[2026-12-26T00:44:22.536394+00:00] Combo M1-V_rotulos_permutados rep 13/20 FIM vence=False delta_medio=-0.040787 p=0.994941 | progresso 33/40 ETA_s=226
+[2026-12-26T00:44:22.536480+00:00] Combo M1-V_rotulos_permutados rep 14/20 INICIO (seed_perm=1013, seed_modelo=13)
+[2026-12-26T00:45:05.053485+00:00] M1-V_rotulos_permutados rep=13 seed_perm=1013 seed_modelo=13 epocas=15 tempo_s=42.51
+[2026-12-26T00:45:05.386509+00:00] Combo M1-V_rotulos_permutados rep 14/20 FIM vence=False delta_medio=-0.034796 p=0.993151 | progresso 34/40 ETA_s=196
+[2026-12-26T00:45:05.386605+00:00] Combo M1-V_rotulos_permutados rep 15/20 INICIO (seed_perm=1014, seed_modelo=14)
+[2026-12-26T00:45:38.100609+00:00] M1-V_rotulos_permutados rep=14 seed_perm=1014 seed_modelo=14 epocas=17 tempo_s=32.69
+[2026-12-26T00:45:38.411351+00:00] Combo M1-V_rotulos_permutados rep 15/20 FIM vence=False delta_medio=-0.028843 p=0.97877 | progresso 35/40 ETA_s=163
+[2026-12-26T00:45:38.411441+00:00] Combo M1-V_rotulos_permutados rep 16/20 INICIO (seed_perm=1015, seed_modelo=15)
+[2026-12-26T00:46:13.305346+00:00] M1-V_rotulos_permutados rep=15 seed_perm=1015 seed_modelo=15 epocas=15 tempo_s=34.89
+[2026-12-26T00:46:13.626882+00:00] Combo M1-V_rotulos_permutados rep 16/20 FIM vence=False delta_medio=0.005803 p=0.345079 | progresso 36/40 ETA_s=131
+[2026-12-26T00:46:13.627010+00:00] Combo M1-V_rotulos_permutados rep 17/20 INICIO (seed_perm=1016, seed_modelo=16)
+[2026-12-26T00:46:50.141833+00:00] M1-V_rotulos_permutados rep=16 seed_perm=1016 seed_modelo=16 epocas=15 tempo_s=36.51
+[2026-12-26T00:46:50.458776+00:00] Combo M1-V_rotulos_permutados rep 17/20 FIM vence=False delta_medio=-0.036151 p=0.997032 | progresso 37/40 ETA_s=99
+[2026-12-26T00:46:50.458864+00:00] Combo M1-V_rotulos_permutados rep 18/20 INICIO (seed_perm=1017, seed_modelo=17)
+[2026-12-26T00:47:24.584620+00:00] M1-V_rotulos_permutados rep=17 seed_perm=1017 seed_modelo=17 epocas=16 tempo_s=34.12
+[2026-12-26T00:47:24.890534+00:00] Combo M1-V_rotulos_permutados rep 18/20 FIM vence=False delta_medio=-0.021598 p=0.899187 | progresso 38/40 ETA_s=66
+[2026-12-26T00:47:24.890617+00:00] Combo M1-V_rotulos_permutados rep 19/20 INICIO (seed_perm=1018, seed_modelo=18)
+[2026-12-26T00:48:00.761158+00:00] M1-V_rotulos_permutados rep=18 seed_perm=1018 seed_modelo=18 epocas=15 tempo_s=35.86
+[2026-12-26T00:48:01.073283+00:00] Combo M1-V_rotulos_permutados rep 19/20 FIM vence=False delta_medio=-0.037514 p=0.983312 | progresso 39/40 ETA_s=33
+[2026-12-26T00:48:01.073365+00:00] Combo M1-V_rotulos_permutados rep 20/20 INICIO (seed_perm=1019, seed_modelo=19)
+[2026-12-26T00:48:36.114012+00:00] M1-V_rotulos_permutados rep=19 seed_perm=1019 seed_modelo=19 epocas=15 tempo_s=35.04
+[2026-12-26T00:48:36.439123+00:00] Combo M1-V_rotulos_permutados rep 20/20 FIM vence=False delta_medio=-0.018274 p=0.758163 | progresso 40/40 ETA_s=0
+[2026-12-26T00:48:36.440287+00:00] Combo M1-V_rotulos_permutados RESUMO vitorias=0/20 falhou=False
+[2026-12-26T00:48:36.443304+00:00] Sanidade C6 FIM status=ok exit_code=0 falhas=[]
+exit_code=0

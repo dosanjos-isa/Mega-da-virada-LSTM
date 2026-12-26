@@ -35,6 +35,7 @@ from lstm_virada.models import (
     PlackettLuce,
     PositionalModel,
     SeqPLModel,
+    resolver_modelo,
 )
 from lstm_virada.splits import WalkForwardSplitter
 
@@ -42,7 +43,7 @@ MAX_EPOCHS: Final[int] = 100
 EARLY_STOPPING_PACIENCIA: Final[int] = 10
 SEEDS_MODELO_ESTATICO: Final[int] = 3
 SEEDS_MODELO_NEURAL: Final[int] = 10
-VALIDACAO_FRAÇÃO: Final[float] = 0.10
+VALIDACAO_FRACAO: Final[float] = 0.10
 
 
 class TreinoWalkForwardError(ValueError):
@@ -63,6 +64,16 @@ class ResultadoFold:
     modelo_nome: str
     variacao: str | None = None
     seed: int | None = None
+    melhor_epoca: int | None = None
+    ultimo_concurso_treino: int | None = None
+    ultimo_concurso_validacao: int | None = None
+    hash_dataset: str | None = None
+    commit: str | None = None
+    # E-005/F2: peso da Virada (apenas M1-V; demais None)
+    alpha: float | None = None
+    n_viradas_treino: int | None = None
+    participacao_efetiva_viradas: float | None = None
+    n_efetivo: float | None = None
 
 
 @dataclass
@@ -191,65 +202,54 @@ def _montar_janela_alvo(
 def _dividir_treino_validacao(
     janelas: np.ndarray,
     alvos: np.ndarray,
-    concursos_treino: np.ndarray,
-    is_virada_treino: np.ndarray,
-    fraçao_validacao: float = VALIDACAO_FRAÇÃO,
+    concursos_janela: np.ndarray,
+    is_virada_janela: np.ndarray,
+    fracao_validacao: float = VALIDACAO_FRACAO,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Divide os dados de treino em treino e validação cronológica.
+    """Divide dados de treino em treino e valida??o cronol?gica.
 
-    A validação é o último 10% dos concursos REGULARES do treino
-    (não inclui Viradas), preservando a ordem cronológica.
-
-    Args:
-        janelas: array (N_amostras, W, 61)
-        alvos: array (N_amostras, 6)
-        concursos_treino: array (N_amostras,) com números de concurso
-        is_virada_treino: array (N_amostras,) com flags de Virada
-        fraçao_validacao: fração para validação (padrão: 0.10)
-
-    Returns:
-        Tupla (janelas_treino, alvos_treino, janelas_val, alvos_val,
-        concursos_treino_ajustados, is_virada_treino_ajustados)
+    A valida??o ? o ?ltimo 10% dos concursos REGULARES da janela de treino
+    (n?o inclui Viradas), preservando a ordem cronol?gica.
+    Os arrays concursos/is_virada devem estar alinhados ?s janelas/alvos
+    (ou seja, j? descontado o window_size).
     """
-    # Identificar índices de concursos regulares para validação
-    regulares_mask = is_virada_treino == 0
+    regulares_mask = is_virada_janela == 0
     regulares_indices = np.nonzero(regulares_mask)[0]
 
-    if len(regulares_indices) == 0:
-        # Sem concursos regulares, usar tudo para treino
-        n_val = 0
-    else:
-        n_val = max(1, int(len(regulares_indices) * fraçao_validacao))
-        # Os últimos n_val concursos regulares vão para validação
-        indice_corte = regulares_indices[-n_val]
-        # Encontrar a posição no array original
-        corte_pos = np.nonzero(concursos_treino == concursos_treino[indice_corte])[0]
-        corte_pos = (
-            corte_pos[0] if len(corte_pos) > 0 else len(concursos_treino) - n_val
-        )
-
-    if n_val == 0 or corte_pos <= 0:
+    if len(regulares_indices) == 0 or len(janelas) == 0:
         return (
             janelas,
             alvos,
             np.zeros((0, janelas.shape[1], janelas.shape[2]), dtype=np.float32),
             np.zeros((0, alvos.shape[1]), dtype=np.int32),
-            concursos_treino,
-            is_virada_treino,
+            concursos_janela,
+            is_virada_janela,
         )
+
+    n_val = max(1, int(len(regulares_indices) * fracao_validacao))
+    indice_corte = int(regulares_indices[-n_val])
+    # posi??o de corte no array alinhado ? janela
+    corte_pos = indice_corte
+    if corte_pos <= 0:
+        corte_pos = len(janelas) - n_val
 
     janelas_treino = janelas[:corte_pos]
     alvos_treino = alvos[:corte_pos]
-    janelas_val = janelas[corte_pos:]
-    alvos_val = alvos[corte_pos:]
+
+    # valida??o: apenas regulares a partir do corte
+    val_mask = np.zeros(len(janelas), dtype=bool)
+    val_mask[corte_pos:] = True
+    val_mask = val_mask & regulares_mask
+    janelas_val = janelas[val_mask]
+    alvos_val = alvos[val_mask]
 
     return (
         janelas_treino,
         alvos_treino,
         janelas_val,
         alvos_val,
-        concursos_treino,
-        is_virada_treino,
+        concursos_janela,
+        is_virada_janela,
     )
 
 
@@ -335,6 +335,8 @@ def treinar_walkforward_modelo(
     epocas: int = MAX_EPOCHS,
     seeds: list[int] | None = None,
     window_size: int = 20,
+    hash_dataset: str | None = None,
+    commit: str | None = None,
 ) -> ResultadoWalkForward:
     """Executa treino walk-forward por edição da Mega da Virada.
 
@@ -360,9 +362,15 @@ def treinar_walkforward_modelo(
     dezenas = dados["dezenas"]
     is_virada = dados["is_virada"]
 
+    # Resolve aliases explicitamente (M3 -> M5-SET; emenda E-001).
+    try:
+        modelo_efetivo = resolver_modelo(modelo_nome)
+    except ValueError as exc:
+        raise TreinoWalkForwardError(str(exc)) from exc
+
     # Determinar seeds
     if seeds is None:
-        if modelo_nome in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2", "M1-V"):
             seeds = list(range(SEEDS_MODELO_ESTATICO))
         else:
             seeds = list(range(SEEDS_MODELO_NEURAL))
@@ -403,25 +411,53 @@ def treinar_walkforward_modelo(
         is_virada_treino = is_virada[treino_idx]
         concurso_alvo = int(concursos[teste_idx[0]])
 
-        if modelo_nome in ("M1", "M2"):
+        if modelo_efetivo in ("M1", "M2", "M1-V"):
             # Modelo estático: ajuste por máxima verossimilhança (MLE).
             # A avaliação fora da amostra usa o conjunto de teste do fold
             # (dezenas_teste), NÃO o val_loss interno do treino.
             for seed in seeds:
                 np.random.seed(seed)
-                modelo = PlackettLuce() if modelo_nome == "M1" else FisherModel()
+                modelo = FisherModel() if modelo_efetivo == "M2" else PlackettLuce()
                 # MLE real com TensorFlow: Adam, lr=1e-2, max_epochs=100,
                 # early stopping paciência 10, validação cronológica 10%.
+                dados_treino = [tuple(int(d) for d in row) for row in dezenas_treino]
+                pesos_concurso = None
+                alpha_fold = None
+                n_viradas_fold = None
+                part_efetiva_fold = None
+                n_efetivo_fold = None
+                if modelo_efetivo == "M1-V":
+                    pesos_concurso = np.where(is_virada_treino == 1, 1.0, 0.05).astype(np.float64)
+                    alpha_fold = 0.05
+                    # Metadados sobre o bloco de TREINO efetivo (sem cauda de validação interna).
+                    n_total = len(dados_treino)
+                    n_val = max(1, int(n_total * VALIDACAO_FRACAO))
+                    n_tr = n_total - n_val
+                    pesos_tr = pesos_concurso[:n_tr]
+                    n_viradas_fold = int(np.sum(is_virada_treino[:n_tr] == 1))
+                    total = float(np.sum(pesos_tr))
+                    part_efetiva_fold = float(n_viradas_fold * 1.0 / total) if total > 0 else 0.0
+                    n_efetivo_fold = float((total ** 2) / np.sum(pesos_tr ** 2)) if total > 0 else 0.0
                 historico = modelo.treinar_mle(
-                    dados=[tuple(int(d) for d in row) for row in dezenas_treino],
+                    dados=dados_treino,
                     epocas=MAX_EPOCHS,
                     taxa_aprendizado=1e-2,
                     paciencia=EARLY_STOPPING_PACIENCIA,
-                    fracao_validacao=VALIDACAO_FRAÇÃO,
+                    fracao_validacao=VALIDACAO_FRACAO,
                     seed=seed,
                     verbose=0,
+                    pesos_concurso=pesos_concurso,
                 )
                 epocas_executadas = len(historico["loss"])
+                # C2/C7: melhor época = menor perda de validação (não "épocas executadas")
+                val_loss = historico.get("val_loss") or []
+                melhor_epoca = int(np.argmin(val_loss)) + 1 if len(val_loss) > 0 else None
+                n_total = len(dados_treino)
+                n_val = max(1, int(n_total * VALIDACAO_FRACAO))
+                n_tr = n_total - n_val
+                concursos_ord = np.asarray(concursos_treino)
+                ultimo_treino = int(concursos_ord[n_tr - 1]) if n_tr > 0 else None
+                ultimo_val = int(concursos_ord[-1]) if n_total > 0 else None
 
                 # AVALIAÇÃO FORA DA AMOSTRA: NLL no conjunto de teste do fold.
                 nll = 0.0
@@ -441,151 +477,192 @@ def treinar_walkforward_modelo(
                         modelo_nome=modelo_nome,
                         variacao=None,
                         seed=seed,
+                        melhor_epoca=melhor_epoca,
+                        ultimo_concurso_treino=ultimo_treino,
+                        ultimo_concurso_validacao=ultimo_val,
+                        hash_dataset=hash_dataset,
+                        commit=commit,
+                        alpha=alpha_fold,
+                        n_viradas_treino=n_viradas_fold,
+                        participacao_efetiva_viradas=part_efetiva_fold,
+                        n_efetivo=n_efetivo_fold,
                     )
                 )
         else:
             # Modelo neural: criar janelas e treinar
-            janelas_treino, alvos_treino = _criar_janela_treino(
+            janelas_todas, alvos_todos = _criar_janela_treino(
                 dezenas_treino, concursos_treino, window_size
             )
 
-            if len(janelas_treino) == 0:
+            if len(janelas_todas) == 0:
                 continue
 
-            # Pesos por amostra: Virada = 1.0, regular = alpha (padrão 1.0)
-            alpha = 1.0  # configuracao primária do pre-registro (math_spec §6.5)
-            pesos_treino = np.where(
-                is_virada_treino[window_size:] == 1, 1.0, alpha
-            ).astype(np.float32)
+            # Alinhar concursos/is_virada ?s janelas (desconta window_size)
+            concursos_janela = concursos_treino[window_size : window_size + len(janelas_todas)]
+            is_virada_janela = is_virada_treino[window_size : window_size + len(janelas_todas)]
 
-            # Dividir treino/validação cronológica (validação exclui Viradas,
-            # último 10% dos concursos regulares do treino)
+            # Pesos por amostra: Virada = 1.0, regular = alpha.
+            # M3-V (ponderada) usa alpha=0.05; M3/M5-SET/M5-CCE/M4 usam alpha=1.0.
+            alpha = 0.05 if modelo_nome == "M3-V" else 1.0
+            pesos_todos = np.where(is_virada_janela == 1, 1.0, alpha).astype(np.float32)
+
+            # Split cronol?gico: valida??o = ?ltimo 10% dos concursos REGULARES.
             (
-                janelas_treino,
-                alvos_treino,
+                janelas_tr,
+                alvos_tr,
                 janelas_val,
                 alvos_val,
-                _,
-                _,
+                concursos_janela_alinhado,
+                is_virada_janela_alinhado,
             ) = _dividir_treino_validacao(
-                janelas_treino,
-                alvos_treino,
-                concursos_treino,
-                is_virada_treino,
+                janelas_todas,
+                alvos_todos,
+                concursos_janela,
+                is_virada_janela,
             )
 
-            # Ajustar pesos_treino para o recorte de validação
-            n_treino_ajustado = len(janelas_treino)
-            pesos_treino_ajustados = pesos_treino[:n_treino_ajustado]
-
-            # x_val: [x_seq, x_static] para validacao explícita sem Viradas
-            if len(janelas_val) > 0:
-                x_val_seq = janelas_val
-                np.zeros((len(alvos_val), 1), dtype=np.float32)
+            # Pesos alinhados ao treino (mesma l?gica de m?scara do split)
+            regulares_mask = is_virada_janela == 0
+            regulares_indices = np.nonzero(regulares_mask)[0]
+            if len(regulares_indices) == 0 or len(janelas_todas) == 0:
+                corte_pos = len(janelas_todas)
             else:
-                x_val_seq = None
-                alvos_val = None
+                n_val = max(1, int(len(regulares_indices) * VALIDACAO_FRACAO))
+                corte_pos = int(regulares_indices[-n_val])
+                if corte_pos <= 0:
+                    corte_pos = len(janelas_todas) - n_val
+            pesos_tr = pesos_todos[:corte_pos]
+
+            x_val_seq = janelas_val if len(janelas_val) > 0 else None
+            y_val = alvos_val if len(janelas_val) > 0 else None
+
+            # Metadados de treino/valida??o
+            concursos_tr = concursos_janela[:corte_pos]
+            ultimo_treino = int(concursos_tr[-1]) if len(concursos_tr) > 0 else None
+            concursos_val_arr = concursos_janela[corte_pos:][regulares_mask[corte_pos:]] if len(concursos_janela) > corte_pos else np.array([], dtype=concursos_janela.dtype)
+            ultimo_val = int(concursos_val_arr[-1]) if len(concursos_val_arr) > 0 else None
 
             for seed in seeds:
-                np.random.seed(seed)
+                try:
+                    import keras as _keras
+                    _keras.utils.set_random_seed(int(seed))
+                except Exception:
+                    np.random.seed(seed)
 
-                # Criar modelo baseado no nome
-                if modelo_nome in ("M3", "M5-SET", "M5-CCE"):
-                    variante = (
-                        VARIANTE_SET
-                        if modelo_nome in ("M3", "M5-SET")
-                        else VARIANTE_CCE
-                    )
+                if modelo_efetivo in ("M5-SET", "M5-CCE"):
+                    variante = VARIANTE_SET if modelo_efetivo == "M5-SET" else VARIANTE_CCE
                     modelo = LSTMSeisCabecas(
                         variante=variante,
                         num_classes=NUM_CLASSES,
                         num_dezenas_jogo=NUM_DEZENAS_JOGO,
                         window_size=window_size,
                     )
-                    modelo.treinar(
-                        dados=[tuple(int(d) for d in row) for row in dezenas_treino],
-                        janelas=janelas_treino,
-                        alvos_virada=is_virada_treino[
-                            window_size : window_size + len(janelas_treino)
-                        ],
+                    historico = modelo.treinar(
+                        dados=[tuple(int(d) + 1 for d in row) for row in alvos_tr],
+                        janelas=janelas_tr,
+                        alvos_virada=is_virada_janela[:len(janelas_tr)],
                         epocas=epocas,
                         taxa_aprendizado=1e-3,
-                        sample_weight=pesos_treino_ajustados,
+                        paciencia=EARLY_STOPPING_PACIENCIA,
+                        sample_weight=pesos_tr,
                         x_val=x_val_seq,
-                        y_val=alvos_val,
+                        y_val=y_val,
                         verbose=0,
+                        seed=seed,
                     )
-                    # Avaliar fora da amostra: NLL no conjunto de teste do fold
-                    # usando log_prob_conjunto com janela de inferencia do alvo.
-                    nll = 0.0
-                    n_teste = len(dezenas_teste)
-                    for S in dezenas_teste:
-                        x_seq_alvo, x_static_alvo = _montar_janela_alvo(
-                            concurso_alvo=concurso_alvo,
-                            dezenas_treino=dezenas_treino,
-                            concursos_treino=concursos_treino,
-                            is_virada_treino=is_virada_treino,
-                            window_size=window_size,
-                        )
-                        nll += -modelo.log_prob_conjunto(
-                            tuple(int(d) for d in S),
-                            janela_x_seq=x_seq_alvo,
-                            janela_x_static=x_static_alvo,
-                        )
-                    nll_medio = nll / n_teste if n_teste > 0 else 0.0
-                elif modelo_nome == "M4":
+                elif modelo_efetivo == "M4":
                     modelo = SeqPLModel(
                         num_classes=NUM_CLASSES,
                         num_dezenas_jogo=NUM_DEZENAS_JOGO,
                         window_size=window_size,
                     )
-                    modelo.treinar(
-                        dados=[tuple(int(d) for d in row) for row in dezenas_treino],
-                        janelas=janelas_treino,
-                        alvos_virada=is_virada_treino[
-                            window_size : window_size + len(janelas_treino)
-                        ],
-                        epocas=epocas,
-                        taxa_aprendizado=1e-3,
-                        paciencia=EARLY_STOPPING_PACIENCIA,
-                        sample_weight=pesos_treino_ajustados,
-                        x_val=x_val_seq,
-                        y_val=alvos_val,
-                        verbose=0,
-                    )
-                    # Avaliar fora da amostra: NLL no conjunto de teste do fold
-                    # usando log_prob_conjunto com janela de inferencia do alvo.
-                    nll = 0.0
-                    n_teste = len(dezenas_teste)
-                    for S in dezenas_teste:
-                        x_seq_alvo, x_static_alvo = _montar_janela_alvo(
-                            concurso_alvo=concurso_alvo,
-                            dezenas_treino=dezenas_treino,
-                            concursos_treino=concursos_treino,
-                            is_virada_treino=is_virada_treino,
-                            window_size=window_size,
+                    try:
+                        historico = modelo.treinar(
+                            dados=[tuple(int(d) + 1 for d in row) for row in alvos_tr],
+                            janelas=janelas_tr,
+                            alvos_virada=is_virada_janela[:len(janelas_tr)],
+                            epocas=epocas,
+                            taxa_aprendizado=1e-3,
+                            paciencia=EARLY_STOPPING_PACIENCIA,
+                            sample_weight=pesos_tr,
+                            x_val=x_val_seq,
+                            y_val=y_val,
+                            verbose=0,
                         )
-                        nll += -modelo.log_prob_conjunto(
-                            tuple(int(d) for d in S),
-                            janela_x_seq=x_seq_alvo,
-                            janela_x_static=x_static_alvo,
+                    except TypeError:
+                        historico = modelo.treinar(
+                            dados=[tuple(int(d) + 1 for d in row) for row in alvos_tr],
+                            janelas=janelas_tr,
+                            alvos_virada=is_virada_janela[:len(janelas_tr)],
+                            epocas=epocas,
+                            taxa_aprendizado=1e-3,
+                            paciencia=EARLY_STOPPING_PACIENCIA,
+                            sample_weight=pesos_tr,
+                            x_val=x_val_seq,
+                            y_val=y_val,
+                            verbose=0,
                         )
-                    nll_medio = nll / n_teste if n_teste > 0 else 0.0
                 else:
-                    raise TreinoWalkForwardError(f"Modelo não suportado: {modelo_nome}")
+                    raise TreinoWalkForwardError(f"Modelo n?o suportado: {modelo_nome}")
+
+                # Melhor ?poca (menor val_loss) e ?pocas reais executadas
+                val_loss_hist = (historico or {}).get("val_loss") or []
+                loss_hist = (historico or {}).get("loss") or []
+                if len(val_loss_hist) > 0:
+                    melhor_epoca = int(np.argmin(np.asarray(val_loss_hist, dtype=np.float64))) + 1
+                    melhor_val_loss = float(val_loss_hist[melhor_epoca - 1])
+                else:
+                    melhor_epoca = None
+                    melhor_val_loss = None
+                epocas_executadas = len(loss_hist) if len(loss_hist) > 0 else len(val_loss_hist)
+
+                # Avaliar fora da amostra: NLL no conjunto de teste do fold
+                nll = 0.0
+                n_teste = len(dezenas_teste)
+                for S in dezenas_teste:
+                    x_seq_alvo, x_static_alvo = _montar_janela_alvo(
+                        concurso_alvo=concurso_alvo,
+                        dezenas_treino=dezenas_treino,
+                        concursos_treino=concursos_treino,
+                        is_virada_treino=is_virada_treino,
+                        window_size=window_size,
+                    )
+                    nll += -modelo.log_prob_conjunto(
+                        tuple(int(d) for d in S),
+                        janela_x_seq=x_seq_alvo,
+                        janela_x_static=x_static_alvo,
+                    )
+                nll_medio = nll / n_teste if n_teste > 0 else 0.0
+
+                n_viradas_fold = int(np.sum(is_virada_janela[:corte_pos] == 1)) if modelo_nome == "M3-V" else None
+                part_efetiva_fold = None
+                n_efetivo_fold = None
+                if modelo_nome == "M3-V":
+                    total = float(np.sum(pesos_tr))
+                    part_efetiva_fold = float(np.sum(pesos_tr[is_virada_janela[:len(pesos_tr)] == 1]) / total) if total > 0 else 0.0
+                    n_efetivo_fold = float((total ** 2) / np.sum(pesos_tr ** 2)) if total > 0 else 0.0
 
                 resultados_folds.append(
                     ResultadoFold(
                         virada_ano=fold.virada_ano,
                         concurso_alvo=concurso_alvo,
-                        n_treino=len(dezenas_treino),
+                        n_treino=len(concursos_tr),
                         n_teste=len(dezenas_teste),
                         concursos_treino=concursos_treino,
-                        epocas_executadas=epocas,
+                        epocas_executadas=epocas_executadas,
                         loss=float(nll_medio),
                         modelo_nome=modelo_nome,
                         variacao=getattr(modelo, "variante", None),
                         seed=seed,
+                        melhor_epoca=melhor_epoca,
+                        ultimo_concurso_treino=ultimo_treino,
+                        ultimo_concurso_validacao=ultimo_val,
+                        hash_dataset=hash_dataset,
+                        commit=commit,
+                        alpha=(0.05 if modelo_nome == "M3-V" else None),
+                        n_viradas_treino=n_viradas_fold,
+                        participacao_efetiva_viradas=part_efetiva_fold,
+                        n_efetivo=n_efetivo_fold,
                     )
                 )
 
@@ -614,7 +691,14 @@ def _treinar_m3_empirico(
     modelo: PositionalModel,
     dezenas_treino: np.ndarray,
 ) -> None:
-    """Estima distribuições positionais empíricas dos dados de treino."""
+    """Estima distribuições positionais empíricas dos dados de treino.
+
+    ATENÇÃO: esta função NÃO faz parte do protocolo oficial. Desde a emenda
+    E-001, "M3" resolve para M5-SET (produto posicional neural). O modelo
+    empírico com suavização Laplace κ=1 é exatamente o baseline B2a; mantê-lo
+    como "M3" tornaria a hipótese S1 degenerada (Δ_t ≡ 0). A função permanece
+    apenas para compatibilidade com scripts históricos.
+    """
     n = len(dezenas_treino)
     k = modelo._k
     N = modelo._N

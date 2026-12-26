@@ -122,6 +122,39 @@ def test_b0_log_score_constante() -> None:
     assert np.allclose(log_p, esperado)
 
 
+def test_b0_avaliar_nll_positivo_e_consistente() -> None:
+    """B0: mean_nll deve ser -LS (positivo) e igual a log(C(60,6))."""
+    df = _criar_dataset_sintético(20)
+    dezenas = _dezenas_array(df)
+
+    b0 = B0Uniforme()
+    resultado = b0.avaliar(dezenas)
+
+    esperado = float(np.log(OMEGA_SIZE))
+    assert resultado.nll_per_concurso is not None
+    assert np.allclose(resultado.nll_per_concurso, esperado)
+    assert resultado.mean_nll is not None
+    assert np.isclose(resultado.mean_nll, esperado)
+    assert resultado.mean_nll > 0.0
+
+
+def test_b0_nll_segue_convencao_dos_baselines_probabilisticos() -> None:
+    """Regressão: mean_nll == -média(log p) para B0 e B2a (mesma grandeza)."""
+    df = _criar_dataset_sintético(60)
+    dezenas = _dezenas_array(df)
+    treino, teste = dezenas[:50], dezenas[50:]
+
+    b0 = B0Uniforme()
+    b2a = B2aProdutoPosicional(kappa=1.0)
+    b2a.ajustar(treino)
+
+    for baseline in (b0, b2a):
+        resultado = baseline.avaliar(teste)
+        log_p = baseline.log_score_conjunto(teste)
+        assert resultado.mean_nll is not None
+        assert np.isclose(resultado.mean_nll, -float(np.mean(log_p)))
+
+
 def test_b0_omega_size() -> None:
     """Verifica que OMEGA_SIZE = C(60, 6) = 50.063.860."""
     from math import comb
