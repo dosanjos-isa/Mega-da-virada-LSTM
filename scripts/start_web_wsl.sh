@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -e
+REPO="/mnt/c/Users/Matheus Pinheiro/OneDrive - Am Tech/Área de Trabalho/Mega da virada LSTM"
+VENV="$HOME/.venvs/mega-virada-gpu"
+LOG="$HOME/mega_virada_lstm_saida/gerador_web.log"
+mkdir -p "$(dirname "$LOG")"
+cd "$REPO"
+source "$VENV/bin/activate"
+export PYTHONPATH="$REPO/src"
+echo "== Gerador Mega da Virada =="
+echo "Repo: $REPO"
+echo "Python: $(which python)"
+echo "URL: http://127.0.0.1:8765"
+echo "Log: $LOG"
+echo "Iniciando servidor... (Ctrl+C para parar)"
+exec python scripts/web_generate.py 2>&1 | tee -a "$LOG"
